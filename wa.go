@@ -58,7 +58,8 @@ type WA struct {
 	typePause *time.Timer
 
 	dlMu    sync.Mutex
-	dlTried map[string]bool
+	dlBusy  map[string]bool
+	dlTried map[string]time.Time
 	dlSem   chan struct{}
 
 	groupsMu sync.Mutex
@@ -92,8 +93,9 @@ func NewWA(dataDir, cacheDir string, ms *ScopedStore, ui UI) (*WA, error) {
 		typing:     map[string]typing{},
 		subscribed: map[string]bool{},
 		active:     true,
-		dlTried:    map[string]bool{},
-		dlSem:      make(chan struct{}, 3),
+		dlBusy:     map[string]bool{},
+		dlTried:    map[string]time.Time{},
+		dlSem:      make(chan struct{}, 6),
 	}
 	os.MkdirAll(w.mediaDir, 0o700)
 	w.cli.AddEventHandler(w.handle)
@@ -273,6 +275,9 @@ func (w *WA) handle(evt any) {
 		go w.sendOwnPresence()
 		go w.syncGroupNames()
 		go w.catchUpAppState()
+		if w.avatars != nil {
+			w.avatars.RetryFailed()
+		}
 	case *events.Disconnected:
 		w.ui.Status("Disconnected, reconnecting…")
 	case *events.LoggedOut:
@@ -746,27 +751,39 @@ func (w *WA) Backfill() {
 	}
 }
 
-// AutoDownload fetches media for inline display in the background (once).
+// AutoDownload fetches media for inline display in the background, retrying
+// transient failures after a cooldown instead of sticking on a thumbnail.
 func (w *WA) AutoDownload(chat, id string) {
+	key := chat + "/" + id
 	w.dlMu.Lock()
-	if w.dlTried[chat+"/"+id] {
+	if w.dlBusy[key] {
 		w.dlMu.Unlock()
 		return
 	}
-	w.dlTried[chat+"/"+id] = true
+	if t, ok := w.dlTried[key]; ok && time.Since(t) < 30*time.Second {
+		w.dlMu.Unlock()
+		return
+	}
+	w.dlBusy[key] = true
 	w.dlMu.Unlock()
 	go func() {
 		w.dlSem <- struct{}{}
-		defer func() { <-w.dlSem }()
-		if !w.cli.IsConnected() {
+		defer func() {
+			<-w.dlSem
 			w.dlMu.Lock()
-			delete(w.dlTried, chat+"/"+id) // retry later
+			delete(w.dlBusy, key)
 			w.dlMu.Unlock()
+		}()
+		if !w.cli.IsConnected() {
 			return
 		}
 		if p, err := w.DownloadMedia(chat, id); err == nil {
 			w.store.SetMedia(chat, id, p)
 			w.ui.Changed(chat)
+		} else {
+			w.dlMu.Lock()
+			w.dlTried[key] = time.Now()
+			w.dlMu.Unlock()
 		}
 	}()
 }

@@ -530,8 +530,8 @@ ApplicationWindow {
             id: img
             anchors.fill: parent
             source: avatar.source
-            sourceSize.width: width * 2
-            sourceSize.height: height * 2
+            sourceSize.width: Math.ceil(width * Math.max(2, Screen.devicePixelRatio))
+            sourceSize.height: Math.ceil(height * Math.max(2, Screen.devicePixelRatio))
             smooth: true
             mipmap: true
             asynchronous: true
@@ -1725,8 +1725,11 @@ ApplicationWindow {
                                                 anchors.bottom: parent.bottom
                                                 width: 56
                                                 source: msg.quoteThumb
-                                                sourceSize.width: 112; sourceSize.height: 112
+                                                sourceSize.width: 160; sourceSize.height: 160
                                                 fillMode: Image.PreserveAspectCrop
+                                                autoTransform: true
+                                                smooth: true
+                                                mipmap: true
                                                 asynchronous: true
                                                 Rectangle {
                                                     visible: msg.quoteVideo
@@ -1762,6 +1765,7 @@ ApplicationWindow {
                                                 anchors.fill: parent
                                                 source: msg.media
                                                 asynchronous: true
+                                                autoTransform: true
                                                 fillMode: msg.sticker ? Image.PreserveAspectFit : Image.PreserveAspectCrop
                                                 smooth: true
                                                 mipmap: true
@@ -3094,8 +3098,11 @@ ApplicationWindow {
                                     source: media
                                     fillMode: Image.PreserveAspectCrop
                                     asynchronous: true
-                                    sourceSize.width: 200
+                                    autoTransform: true
+                                    sourceSize.width: 400
+                                    sourceSize.height: 400
                                     smooth: true
+                                    mipmap: true
                                 }
                                 Icon { visible: kind === "video"; anchors.centerIn: parent; name: "play"; size: 22; tint: tileImg.status === Image.Ready ? "white" : t.text3 }
                                 TapHandler { onTapped: viewer.showGallery(msgId, kind === "video" ? "video" : "image", media) }

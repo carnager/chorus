@@ -69,7 +69,8 @@ type Signal struct {
 	typePause *time.Timer
 
 	dlMu    sync.Mutex
-	dlTried map[string]bool
+	dlBusy  map[string]bool
+	dlTried map[string]time.Time
 	dlSem   chan struct{}
 
 	grpMu        sync.Mutex
@@ -113,8 +114,9 @@ func NewSignal(dataDir, cacheDir string, ms *ScopedStore, ui UI) (*Signal, error
 		stopCtx:      stopCtx,
 		stopCancel:   stopCancel,
 		typing:       map[string]typingState{},
-		dlTried:      map[string]bool{},
-		dlSem:        make(chan struct{}, 3),
+		dlBusy:       map[string]bool{},
+		dlTried:      map[string]time.Time{},
+		dlSem:        make(chan struct{}, 6),
 		grpResolving: map[string]bool{},
 	}
 	os.MkdirAll(s.mediaDir, 0o700)
@@ -1486,25 +1488,36 @@ func (s *Signal) FetchAvatarBytes(ctx context.Context, chatID string) (data []by
 }
 
 func (s *Signal) AutoDownload(chat, id string) {
+	key := chat + "/" + id
 	s.dlMu.Lock()
-	if s.dlTried[chat+"/"+id] {
+	if s.dlBusy[key] {
 		s.dlMu.Unlock()
 		return
 	}
-	s.dlTried[chat+"/"+id] = true
+	if t, ok := s.dlTried[key]; ok && time.Since(t) < 30*time.Second {
+		s.dlMu.Unlock()
+		return
+	}
+	s.dlBusy[key] = true
 	s.dlMu.Unlock()
 	go func() {
 		s.dlSem <- struct{}{}
-		defer func() { <-s.dlSem }()
-		if !s.IsConnected() {
+		defer func() {
+			<-s.dlSem
 			s.dlMu.Lock()
-			delete(s.dlTried, chat+"/"+id)
+			delete(s.dlBusy, key)
 			s.dlMu.Unlock()
+		}()
+		if !s.IsConnected() {
 			return
 		}
 		if p, err := s.DownloadMedia(chat, id); err == nil {
 			s.store.SetMedia(chat, id, p)
 			s.ui.Changed(chat)
+		} else {
+			s.dlMu.Lock()
+			s.dlTried[key] = time.Now()
+			s.dlMu.Unlock()
 		}
 	}()
 }

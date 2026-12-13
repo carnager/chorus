@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -61,23 +62,30 @@ func (a *App) mediaTile(chat string, m Msg) string {
 	if b == nil {
 		return ""
 	}
-	if m.Kind == "video" && !strings.HasSuffix(m.Media, "_thumb.jpg") {
-		mi, ok := b.MediaInfo(chat, m.ID)
-		if !ok {
-			return ""
+	if m.Kind == "video" {
+		isThumb := strings.HasSuffix(m.Media, "_thumb.jpg")
+		if isThumb && strings.HasPrefix(filepath.Base(m.Media), "sent_") {
+			return "file://" + m.Media
 		}
-		if mi.Local != "" {
-			if p := a.previews.Get(mi.Local, "video", func() { a.markDirty("*info") }); p != "" {
-				return "file://" + p
+		if mi, ok := b.MediaInfo(chat, m.ID); ok {
+			if mi.Local != "" {
+				if p := a.previews.Get(mi.Local, "video", func() { a.markDirty("*info") }); p != "" {
+					return "file://" + p
+				}
+			} else if mi.Size <= 32<<20 {
+				b.AutoDownload(chat, m.ID)
 			}
-		} else if mi.Size <= 32<<20 {
-			b.AutoDownload(chat, m.ID)
+		}
+		if isThumb {
+			return "file://" + m.Media
 		}
 		return ""
 	}
-	if m.Media == "" {
+	if m.Media == "" || strings.HasSuffix(m.Media, "_thumb.jpg") {
 		b.AutoDownload(chat, m.ID)
-		return ""
+		if m.Media == "" {
+			return ""
+		}
 	}
 	return "file://" + m.Media
 }

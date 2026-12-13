@@ -93,7 +93,12 @@ func (b *WABackend) FetchAvatarBytes(ctx context.Context, chatID string) ([]byte
 	if err != nil {
 		return nil, true, nil
 	}
-	info, err := b.wa.cli.GetProfilePictureInfo(ctx, j, &whatsmeow.GetProfilePictureParams{Preview: true})
+	info, err := b.wa.cli.GetProfilePictureInfo(ctx, j, &whatsmeow.GetProfilePictureParams{Preview: false})
+	if err != nil && !errors.Is(err, whatsmeow.ErrProfilePictureNotSet) && !errors.Is(err, whatsmeow.ErrProfilePictureUnauthorized) {
+		if fb, ferr := b.wa.cli.GetProfilePictureInfo(ctx, j, &whatsmeow.GetProfilePictureParams{Preview: true}); ferr == nil && fb != nil && fb.URL != "" {
+			info, err = fb, nil
+		}
+	}
 	if errors.Is(err, whatsmeow.ErrProfilePictureNotSet) || errors.Is(err, whatsmeow.ErrProfilePictureUnauthorized) || info == nil || info.URL == "" {
 		return nil, true, nil
 	}

@@ -12,6 +12,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -22,22 +23,24 @@ type Avatars struct {
 	dir     string
 	fetchFn func(ctx context.Context, chatID string) ([]byte, bool, error)
 
-	mu     sync.Mutex
-	known  map[string]string
-	failed map[string]time.Time
-	queued map[string]bool
-	queue  chan string
+	mu       sync.Mutex
+	known    map[string]string
+	failed   map[string]time.Time
+	queued   map[string]bool
+	upgraded map[string]bool
+	queue    chan string
 
 	onLoaded func()
 }
 
 func NewAvatars(cacheDir string) *Avatars {
 	a := &Avatars{
-		dir:    filepath.Join(cacheDir, "avatars"),
-		known:  map[string]string{},
-		failed: map[string]time.Time{},
-		queued: map[string]bool{},
-		queue:  make(chan string, 4096),
+		dir:      filepath.Join(cacheDir, "avatars"),
+		known:    map[string]string{},
+		failed:   map[string]time.Time{},
+		queued:   map[string]bool{},
+		upgraded: map[string]bool{},
+		queue:    make(chan string, 4096),
 	}
 	os.MkdirAll(a.dir, 0o700)
 	return a
@@ -81,6 +84,22 @@ func (a *Avatars) Get(chatID string) string {
 	if st, err := os.Stat(p); err == nil {
 		u := ""
 		if st.Size() > 0 {
+			if strings.HasPrefix(chatID, ProtoWA+":") {
+				if w, h := avatarDim(p); w > 0 && w <= 96 && h <= 96 {
+					fp := a.fullPath(chatID)
+					if fw, fh := avatarDim(fp); fw > w || fh > h {
+						if data, err := os.ReadFile(fp); err == nil && len(data) > 0 {
+							tmp := p + ".tmp"
+							if os.WriteFile(tmp, data, 0o600) == nil {
+								_ = os.Rename(tmp, p)
+							}
+						}
+					} else if !a.upgraded[chatID] {
+						a.upgraded[chatID] = true
+						a.enqueueLocked(chatID)
+					}
+				}
+			}
 			u = "file://" + p
 		}
 		a.known[chatID] = u
@@ -237,7 +256,20 @@ func (a *Avatars) Full(chatID string) (string, error) {
 			return "", nil
 		}
 		if _, err := os.Stat(orig); err == nil {
-			return p, nil
+			lowRes := false
+			if strings.HasPrefix(chatID, ProtoWA+":") {
+				if w, h := avatarDim(p); w > 0 && w <= 96 && h <= 96 {
+					a.mu.Lock()
+					if !a.upgraded[chatID] {
+						a.upgraded[chatID] = true
+						lowRes = true
+					}
+					a.mu.Unlock()
+				}
+			}
+			if !lowRes {
+				return p, nil
+			}
 		}
 	}
 	if a.fetchFn == nil {
@@ -265,7 +297,35 @@ func (a *Avatars) Full(chatID string) (string, error) {
 	if err := os.WriteFile(orig, data, 0o600); err != nil {
 		return "", err
 	}
-	return p, os.WriteFile(p, buf.Bytes(), 0o600)
+	if err := os.WriteFile(p, buf.Bytes(), 0o600); err != nil {
+		return "", err
+	}
+	base := a.path(chatID)
+	tmp := base + ".tmp"
+	if os.WriteFile(tmp, buf.Bytes(), 0o600) == nil && os.Rename(tmp, base) == nil {
+		url := "file://" + base + "?" + time.Now().Format("150405")
+		a.mu.Lock()
+		a.known[chatID] = url
+		delete(a.failed, chatID)
+		a.mu.Unlock()
+		if a.onLoaded != nil {
+			a.onLoaded()
+		}
+	}
+	return p, nil
+}
+
+func avatarDim(p string) (int, int) {
+	f, err := os.Open(p)
+	if err != nil {
+		return 0, 0
+	}
+	defer f.Close()
+	cfg, _, err := image.DecodeConfig(f)
+	if err != nil {
+		return 0, 0
+	}
+	return cfg.Width, cfg.Height
 }
 
 type circleMask struct{ r int }

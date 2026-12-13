@@ -814,6 +814,12 @@ func (a *App) command(cmd, x, y, z string) {
 				mainthread.Start(func() { a.set("viewerReady", ""); a.set("viewerReady", id+"\n") })
 				return err
 			}
+			if !strings.HasPrefix(id, "avatar:") {
+				if m, ok := a.store.Message(chat, id); ok && (m.Media == "" || strings.HasSuffix(m.Media, "_thumb.jpg")) && m.Kind != "viewonce" {
+					a.store.SetMedia(chat, id, p)
+					a.markDirty(chat)
+				}
+			}
 			mainthread.Start(func() { a.set("viewerReady", ""); a.set("viewerReady", id+"\n"+qt.QUrl_FromLocalFile(p).ToString()) })
 			return nil
 		})
@@ -1823,7 +1829,7 @@ func (a *App) refreshMessages() {
 		if m.Media != "" {
 			media = "file://" + m.Media
 		}
-		if b != nil && (kind == "image" || kind == "sticker") && n-i <= 40 && !m.Deleted &&
+		if b != nil && (kind == "image" || kind == "sticker") && !m.Deleted &&
 			(m.Media == "" || strings.HasSuffix(m.Media, "_thumb.jpg")) {
 			b.AutoDownload(a.current, m.ID)
 		}
@@ -1845,17 +1851,23 @@ func (a *App) refreshMessages() {
 			}
 		case "video":
 			viewKind = "video"
-			if b != nil && !m.Deleted && !strings.HasSuffix(m.Media, "_thumb.jpg") {
-				media = ""
-				if mi, ok := b.MediaInfo(a.current, m.ID); ok {
-					fileInfo = fileLabel(MediaInfo{Size: mi.Size})
-					if mi.Local != "" {
-						chat := a.current
-						if p := a.previews.Get(mi.Local, "video", func() { a.markDirty(chat) }); p != "" {
-							media = "file://" + p
+			if b != nil && !m.Deleted {
+				isThumb := strings.HasSuffix(m.Media, "_thumb.jpg")
+				isSentThumb := isThumb && strings.HasPrefix(filepath.Base(m.Media), "sent_")
+				if !isThumb {
+					media = ""
+				}
+				if !isSentThumb {
+					if mi, ok := b.MediaInfo(a.current, m.ID); ok {
+						fileInfo = fileLabel(MediaInfo{Size: mi.Size})
+						if mi.Local != "" {
+							chat := a.current
+							if p := a.previews.Get(mi.Local, "video", func() { a.markDirty(chat) }); p != "" {
+								media = "file://" + p
+							}
+						} else if mi.Size <= 32<<20 && n-i <= 40 {
+							b.AutoDownload(a.current, m.ID)
 						}
-					} else if mi.Size <= 32<<20 && n-i <= 40 {
-						b.AutoDownload(a.current, m.ID)
 					}
 				}
 			}
