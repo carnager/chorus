@@ -1,0 +1,70 @@
+# Maintainer: Rasmus Steinke <rasi@xssn.at>
+# Built from the git repository (CHORUS_SRC=file:///path/to/checkout builds a local one).
+pkgname=chorus-git
+pkgver=r0.g0000000
+pkgrel=1
+pkgdesc='Unified native WhatsApp, Signal & XMPP messenger (Go, Qt 6 / QtQuick) with slash-command plugins'
+arch=(x86_64 aarch64)
+url='https://github.com/carnager/chorus'
+license=(AGPL-3.0-or-later)
+depends=(qt6-base qt6-declarative qt6-multimedia sqlite glibc gcc-libs hicolor-icon-theme)
+makedepends=(go git pkgconf rust cargo cmake clang protobuf)
+optdepends=('xdg-desktop-portal: native file dialogs and "Open with…"'
+            'ffmpeg: video previews and thumbnails'
+            'poppler: PDF previews'
+            'noto-fonts-emoji: color emoji'
+            'libsecret: Secret Service keyring for XMPP passwords')
+provides=(chorus)
+conflicts=(chorus)
+_libsignal_ver=v0.106.1
+source=("chorus::git+${CHORUS_SRC:-https://github.com/carnager/chorus.git}"
+        "libsignal::git+https://github.com/signalapp/libsignal.git#tag=${_libsignal_ver}")
+sha256sums=('SKIP' 'SKIP')
+options=(!lto)
+
+pkgver() {
+  cd chorus
+  printf 'r%s.g%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+}
+
+prepare() {
+  cd chorus
+  export GOPATH="$srcdir/gopath"
+  go mod download -modcacherw
+}
+
+build() {
+  local libdir="${CHORUS_LIBSIGNAL_DIR:-${SIGNUM_LIBSIGNAL_DIR:-}}"
+  if [[ -z "$libdir" || ! -f "$libdir/libsignal_ffi.a" ]]; then
+    cd "$srcdir/libsignal"
+    RUSTFLAGS="-Ctarget-feature=-crt-static" RUSTC_WRAPPER="" \
+      cargo build -p libsignal-ffi --profile=release
+    libdir="$srcdir/libsignal/target/release"
+  fi
+
+  cd "$srcdir/chorus"
+  export GOPATH="$srcdir/gopath"
+  export CGO_ENABLED=1
+  export CGO_CPPFLAGS="$CPPFLAGS" CGO_CFLAGS="$CFLAGS" CGO_CXXFLAGS="$CXXFLAGS" CGO_LDFLAGS="$LDFLAGS"
+  export LIBRARY_PATH="$libdir${LIBRARY_PATH:+:$LIBRARY_PATH}"
+  go build -trimpath -buildmode=pie -mod=readonly -modcacherw -ldflags="-s -w -linkmode=external" -o chorus .
+}
+
+check() {
+  local libdir="${CHORUS_LIBSIGNAL_DIR:-${SIGNUM_LIBSIGNAL_DIR:-$srcdir/libsignal/target/release}}"
+  cd "$srcdir/chorus"
+  export GOPATH="$srcdir/gopath"
+  export CGO_ENABLED=1
+  export LIBRARY_PATH="$libdir${LIBRARY_PATH:+:$LIBRARY_PATH}"
+  go test ./...
+}
+
+package() {
+  cd "$srcdir/chorus"
+  install -Dm755 chorus "$pkgdir/usr/bin/chorus"
+  install -Dm644 chorus.desktop "$pkgdir/usr/share/applications/chorus.desktop"
+  install -Dm644 assets/chorus.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/chorus.svg"
+  install -Dm644 README.md -t "$pkgdir/usr/share/doc/chorus/"
+  install -Dm644 docs/plugins.md -t "$pkgdir/usr/share/doc/chorus/"
+  install -Dm644 LICENSE -t "$pkgdir/usr/share/licenses/$pkgname/"
+}

@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "name": "Dice Roller",
+  "description": "Roll RPG dice expressions like /roll 2d20+5",
+  "commands": [
+    {
+      "name": "roll",
+      "aliases": ["dice"],
+      "usage": "/roll [NdS+M]",
+      "description": "Roll dice and send the result",
+      "run": ["./roll"],
+      "timeout": 10
+    }
+  ],
+  "settings": [
+    {
+      "key": "default_dice",
+      "label": "Default expression",
+      "default": "1d20",
+      "help": "Used when /roll is run with no arguments"
+    }
+  ]
+}

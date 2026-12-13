@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Chorus
+Comment=Native unified WhatsApp, Signal, and XMPP desktop client
+Exec=chorus
+Icon=chorus
+Terminal=false
+Categories=Network;InstantMessaging;Qt;
+StartupWMClass=chorus
