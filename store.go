@@ -1166,6 +1166,31 @@ type FindHit struct {
 	Depth int    `json:"depth"`
 }
 
+// FirstUnread returns the anchor and its depth in the same order as Messages.
+// Some imported histories only have an unread count on the chat.
+func (s *MsgStore) FirstUnread(chat string, count int) FindHit {
+	if count <= 0 {
+		return FindHit{}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var hit FindHit
+	var ts, sent, row int64
+	err := s.db.QueryRow(`SELECT id,ts,sent_ts,rowid FROM messages
+  WHERE chat=? AND from_me=0 AND read=0 ORDER BY ts,sent_ts,rowid LIMIT 1`, chat).Scan(&hit.ID, &ts, &sent, &row)
+	if err == sql.ErrNoRows {
+		err = s.db.QueryRow(`SELECT id,ts,sent_ts,rowid FROM messages
+   WHERE chat=? AND from_me=0 ORDER BY ts DESC,sent_ts DESC,rowid DESC LIMIT 1 OFFSET ?`, chat, count-1).Scan(&hit.ID, &ts, &sent, &row)
+	}
+	if err != nil {
+		return FindHit{}
+	}
+	if err = s.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE chat=? AND (ts,sent_ts,rowid)>=(?,?,?)`, chat, ts, sent, row).Scan(&hit.Depth); err != nil {
+		return FindHit{}
+	}
+	return hit
+}
+
 func (s *MsgStore) Find(chat, q string, limit int) []FindHit {
 	q = strings.ToLower(q)
 	s.mu.Lock()

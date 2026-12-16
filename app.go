@@ -78,7 +78,8 @@ type App struct {
 	qrProto          string
 	raiseN           int
 	showArchived     bool
-	unreadAtOpen     int
+	unreadAnchor     string
+	unreadCount      int
 	contacts         []Contact
 	contactsAt       time.Time
 	infoChat         string
@@ -122,7 +123,7 @@ func NewApp(qapp *qt.QApplication, ms *MsgStore, av *Avatars, em *EmojiDB, pm *P
 		"senderName", "senderColor", "showSender", "avatar", "initials", "dayHeader", "unreadMarker",
 		"quoteId", "quoteName", "quoteText", "quoteColor", "quoteThumb", "quoteVideo", "reactions", "edited", "deleted", "first", "forwarded",
 		"fileInfo", "preview", "snippet", "viewKind", "local",
-		"linkUrl", "linkTitle", "linkDesc", "linkSite", "linkImage", "linkVideo")
+		"linkUrl", "linkTitle", "linkDesc", "linkSite", "linkImage", "linkVideo", "messageDay")
 	a.emojis = NewListModel("e", "name")
 	a.completions = NewListModel("e", "code")
 	a.slashModel = NewListModel("cmd", "usage", "desc", "plugin", "builtin")
@@ -210,6 +211,8 @@ func NewApp(qapp *qt.QApplication, ms *MsgStore, av *Avatars, em *EmojiDB, pm *P
 	a.muteAll = ms.Setting("muteAll") == "1"
 	a.set("muteAll", a.muteAll)
 	a.set("pageLayout", ms.Setting("layout") != "bubbles")
+	a.set("messageSize", readingValue(ms.Setting("messageSize"), 15, 12, 24))
+	a.set("columnWidth", readingValue(ms.Setting("columnWidth"), 680, 420, 1080))
 	a.set("themeMode", ms.Setting("theme"))
 	_, draftData := ms.Drafts()
 	b, _ := json.Marshal(draftData)
@@ -501,6 +504,14 @@ func (a *App) dispatchSlash(chat, replyTo string, m *SlashMatch) {
 		}
 		return nil
 	})
+}
+
+func readingValue(raw string, fallback, low, high int) int {
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return fallback
+	}
+	return min(high, max(low, n))
 }
 
 func (a *App) command(cmd, x, y, z string) {
@@ -996,6 +1007,13 @@ func (a *App) command(cmd, x, y, z string) {
 	case "layout":
 		a.store.SetSetting("layout", x)
 		a.set("pageLayout", x != "bubbles")
+	case "reading":
+		size := readingValue(x, 15, 12, 24)
+		width := readingValue(y, 680, 420, 1080)
+		a.store.SetSetting("messageSize", strconv.Itoa(size))
+		a.store.SetSetting("columnWidth", strconv.Itoa(width))
+		a.set("messageSize", size)
+		a.set("columnWidth", width)
 	case "theme":
 		a.store.SetSetting("theme", x)
 		a.set("themeMode", x)
@@ -1783,6 +1801,14 @@ func (a *App) refreshHeader() {
 	a.set("currentInitials", initials(name))
 	a.set("currentColor", nameColor(a.current))
 	a.set("currentPinned", c.Pinned)
+	// Keep the visible history in the model as new messages arrive.
+	if c.Unread > a.unreadCount && !a.readingLatest(a.current) {
+		a.limit += c.Unread - a.unreadCount
+	}
+	if c.Unread > 0 && a.unreadCount == 0 {
+		a.unreadAnchor = a.store.FirstUnread(a.current, c.Unread).ID
+	}
+	a.unreadCount = c.Unread
 	a.set("currentUnread", c.Unread)
 	a.set("currentArchived", c.Archived)
 	a.set("currentMuted", c.Muted(time.Now().Unix()))
@@ -1805,20 +1831,19 @@ func (a *App) openChat(jid string) {
 		return
 	}
 	a.current = jid
-	a.limit = pageSize
 	c, _ := a.store.Chat(jid)
-	a.unreadAtOpen = c.Unread
+	first := a.store.FirstUnread(jid, c.Unread)
+	a.unreadAnchor = first.ID
+	a.unreadCount = c.Unread
+	a.limit = max(pageSize, first.Depth+20)
+	a.set("openUnread", "")
 	a.set("currentJid", jid)
 	a.showOutbox()
 	a.refreshHeader()
-	if a.readingLatest(jid) {
-		if b := a.backendFor(jid); b != nil {
-			b.MarkRead(jid)
-		}
-		a.notify.Clear(jid)
-	}
 	a.msgs.Reset(nil, nil)
 	a.refreshMessages()
+	// Let Qt position the list before considering the conversation read.
+	a.set("openUnread", first.ID)
 	a.markDirty("")
 }
 
@@ -1843,19 +1868,7 @@ func (a *App) refreshMessages() {
 	}
 	n := len(msgs)
 
-	markerID := ""
-	if a.unreadAtOpen > 0 {
-		cnt := 0
-		for i := n - 1; i >= 0; i-- {
-			if !msgs[i].FromMe {
-				cnt++
-				if cnt == a.unreadAtOpen {
-					markerID = msgs[i].ID
-					break
-				}
-			}
-		}
-	}
+	markerID := a.unreadAnchor
 
 	keys := make([]string, 0, n)
 	rows := make([][]any, 0, n)
@@ -2018,17 +2031,14 @@ func (a *App) refreshMessages() {
 		}
 		unreadMarker := ""
 		if m.ID == markerID {
-			unreadMarker = fmt.Sprintf("%d unread message", a.unreadAtOpen)
-			if a.unreadAtOpen != 1 {
-				unreadMarker += "s"
-			}
+			unreadMarker = "New messages"
 		}
 		keys = append(keys, m.ID)
 		rows = append(rows, []any{m.ID, m.FromMe, a.formatBody(a.current, text, m.Meta.BodyRanges, m.ID), text, t.Format("15:04"), m.Status, kind, media, duration,
 			senderName, nameColor(m.Sender), showSender, avatar, ini, day, unreadMarker,
 			m.QuoteID, quoteName, m.QuoteText, quoteColor, quoteThumb, quoteVideo, reactionSummary(m.Reactions), m.Edited, m.Deleted, first, m.Forwarded,
 			fileInfo, preview, snippet, viewKind, local,
-			lp.URL, lp.Title, lp.Desc, lp.Site, linkImage, lp.Video})
+			lp.URL, lp.Title, lp.Desc, lp.Site, linkImage, lp.Video, dayLabel(t)})
 	}
 	a.msgs.Update(keys, rows)
 	hasMore := n >= a.limit || (b != nil && b.Caps().LoadOlder && n > 0)

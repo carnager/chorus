@@ -19,6 +19,35 @@ ApplicationWindow {
     // ---- state set from Go ----
     property string currentJid: ""
     property int currentUnread: 0
+    property int messageSize: 15
+    property int columnWidth: 680
+    property string openUnread: ""
+    onOpenUnreadChanged: {
+        if (!openUnread) return
+        msgList.follow = false
+        var target = openUnread
+        var chat = currentJid
+        Qt.callLater(function() {
+            if (root.currentJid !== chat || root.openUnread !== target) return
+            msgList.forceLayout()
+            for (var i = 0; i < msgList.count; ++i) {
+                if (root.msgData(i, "msgId") !== target) continue
+                // End aligns the oldest edge of a bottom-to-top list.
+                msgList.positionViewAtIndex(i, ListView.End)
+                msgList.forceLayout()
+                // Wrapped rows may grow after ListView estimates their heights.
+                Qt.callLater(function() {
+                    if (root.currentJid !== chat || root.openUnread !== target || msgList.moving) return
+                    var item = msgList.itemAtIndex(i)
+                    if (item && item.msgId === target)
+                        msgList.contentY = Math.min(item.y, msgList.contentY + msgList.fromEnd())
+                    msgList.follow = msgList.fromEnd() < 6
+                })
+                return
+            }
+            msgList.scrollToEnd()
+        })
+    }
     property string audioFailure: ""
     property string outboxJSON: "[]"
     property string transferJSON: "{}"
@@ -1518,7 +1547,24 @@ ApplicationWindow {
                         topMargin: 12
                         // the top (oldest end) is the flickable's beginning
                         onAtYBeginningChanged: if (atYBeginning && count > 0 && root.hasMore) root.call("more")
-                        readonly property real maxBubble: Math.min(width * 0.7, 640)
+                        readonly property real maxBubble: Math.min(width * 0.7, root.columnWidth)
+                        readonly property real pageWidth: Math.min(width, root.columnWidth + 152)
+                        readonly property real inset: Math.max(0, Math.floor((width - pageWidth) / 2))
+                        property string pinnedDay: ""
+                        function updateDay() {
+                            if (follow || !count) { pinnedDay = ""; return }
+                            var top = itemAt(1, contentY + 1) || itemAt(1, contentY + 5)
+                            if (!top || (top.dayHeader && top.y + 44 > contentY) ||
+                                (top.unreadMarker && top.y + 38 > contentY)) {
+                                pinnedDay = ""
+                            } else {
+                                pinnedDay = top.messageDay
+                                dateTimeout.restart()
+                            }
+                        }
+                        onContentYChanged: Qt.callLater(updateDay)
+                        onFollowChanged: Qt.callLater(updateDay)
+                        onCountChanged: Qt.callLater(updateDay)
                         // distance between the viewport bottom and the newest message
                         function fromEnd() { return originY + contentHeight + bottomMargin - contentY - height }
                         readonly property bool atBottom: count === 0 || follow
@@ -1527,8 +1573,9 @@ ApplicationWindow {
                         // only user scrolling (drag, flick, wheel, scrollbar) changes follow
                         onMovementStarted: follow = false
                         onMovementEnded: follow = fromEnd() < 6
-                        onContentHeightChanged: if (follow) Qt.callLater(scrollToEnd)
-                        onHeightChanged: if (follow) Qt.callLater(scrollToEnd)
+                        onContentHeightChanged: if (follow) Qt.callLater(keepLatest)
+                        onHeightChanged: if (follow) Qt.callLater(keepLatest)
+                        function keepLatest() { if (follow) scrollToEnd() }
                         function scrollToEnd() {
                             follow = true
                             positionViewAtBeginning()
@@ -1551,6 +1598,7 @@ ApplicationWindow {
                             required property bool showSender
                             required property string avatar
                             required property string initials
+                            required property string messageDay
                             required property string dayHeader
                             required property string unreadMarker
                             required property string quoteId
@@ -1592,8 +1640,8 @@ ApplicationWindow {
                             readonly property color fg: kind === "decrypt-error" ? t.text2 : fromMe && !page ? t.outText : t.text
                             // page layout: one column, a name + picture per run, no bubbles
                             readonly property bool page: root.pageLayout
-                            readonly property real maxW: page ? Math.max(200, Math.min(msgList.width - 72 - 64, 680)) : msgList.maxBubble
-                            readonly property real colX: 72
+                            readonly property real maxW: page ? Math.max(200, msgList.pageWidth - 152) : msgList.maxBubble
+                            readonly property real colX: msgList.inset + 72
 
                             function menu() { msgMenu.openFor(msg) }
 
@@ -1607,7 +1655,7 @@ ApplicationWindow {
                                     x: msg.colX; y: 22
                                     spacing: 12
                                     Text { id: dayPageText; text: msg.dayHeader; color: t.text3; font.pixelSize: 12; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
-                                    Rectangle { width: msgList.width - msg.colX - dayPageText.width - 12 - 28; height: 1; color: t.line; anchors.verticalCenter: parent.verticalCenter }
+                                    Rectangle { width: msgList.pageWidth - 72 - dayPageText.width - 12 - 28; height: 1; color: t.line; anchors.verticalCenter: parent.verticalCenter }
                                 }
                                 Rectangle {
                                     visible: !msg.page
@@ -1635,7 +1683,7 @@ ApplicationWindow {
                                 }
                             }
 
-                            Item { width: 1; height: msg.first ? (msg.page ? 12 : 6) : (msg.page ? 3 : 0) }
+                            Item { width: 1; height: msg.first ? (msg.page ? 15 : 8) : (msg.page ? 5 : 1) }
 
                             Item {
                                 id: row
@@ -1649,19 +1697,23 @@ ApplicationWindow {
                                 Rectangle {
                                     visible: msg.page
                                     anchors.fill: parent
-                                    anchors.topMargin: msg.first ? -6 : 0
+                                    anchors.topMargin: msg.first ? -6 : -5
                                     color: root.flashId === msg.msgId || root.findId === msg.msgId ? t.accentSoft : msg.fromMe ? t.ownTint : "transparent"
                                     Rectangle { anchors.fill: parent; color: t.text; opacity: bubbleHover.hovered ? 0.035 : 0 }
                                 }
-                                // page layout: one column at the right edge with each message's ticks
-                                // (and its time on hover), level with its first line
+                                // The avatar gutter is free on continuation lines.
+                                Text {
+                                    visible: msg.page && !msg.first && bubbleHover.hovered
+                                    x: msg.colX - width - 14; y: bubble.y + 2
+                                    text: msg.time; color: t.text3; font.pixelSize: 12
+                                }
+                                // Align receipts with the reading column.
                                 Row {
                                     visible: msg.page
-                                    anchors.right: parent.right; anchors.rightMargin: 50
+                                    anchors.right: parent.right; anchors.rightMargin: msgList.inset + 50
                                     y: bubble.y + content.y + (runHead.visible ? runHead.height + content.spacing : 0)
                                        + (fwdLabel.visible ? fwdLabel.height + content.spacing : 0) + 2
                                     spacing: 4
-                                    Text { visible: bubbleHover.hovered && !msg.first && row.width > msg.colX + msg.maxW + 108; text: msg.time; color: t.text3; font.pixelSize: 11; anchors.verticalCenter: parent.verticalCenter }
                                     Icon {
                                         visible: msg.fromMe && !msg.deleted
                                         anchors.verticalCenter: parent.verticalCenter
@@ -2117,7 +2169,7 @@ ApplicationWindow {
                                         }
 
                                         // hidden measurer: unwrapped text width
-                                        Text { id: measure; visible: false; text: textBody.text; textFormat: Text.RichText; font.pixelSize: 15; font.family: root.font.family }
+                                        Text { id: measure; visible: false; text: textBody.text; textFormat: Text.RichText; font.pixelSize: root.messageSize; font.family: root.font.family }
                                         TextEdit {
                                             id: textBody
                                             readonly property string shown: msg.kind === "document" ? msg.body.split("<br>").slice(1).join("<br>") : msg.body
@@ -2131,7 +2183,7 @@ ApplicationWindow {
                                             color: msg.fg
                                             selectionColor: t.accent
                                             selectedTextColor: t.accentFg
-                                            font.pixelSize: 15
+                                            font.pixelSize: root.messageSize
                                             onLinkActivated: (link) => root.call("link", link)
                                             HoverHandler { cursorShape: textBody.hoveredLink !== "" ? Qt.PointingHandCursor : Qt.IBeamCursor }
                                         }
@@ -2282,7 +2334,7 @@ ApplicationWindow {
                                     IconButton {
                                         visible: bubbleHover.hovered && !msg.deleted
                                         anchors.top: parent.top
-                                        x: msg.page ? row.width - bubble.x - width - 20 : msg.fromMe ? -width - 4 : parent.width + 4
+                                        x: msg.page ? row.width - msgList.inset - bubble.x - width - 16 : msg.fromMe ? -width - 4 : parent.width + 4
                                         anchors.topMargin: msg.page ? -1 : 2
                                         size: 30; iconSize: 16; iconName: "down"
                                         tip: "Reply, react, …"
@@ -2307,6 +2359,24 @@ ApplicationWindow {
                                     TapHandler { onTapped: msg.menu() }
                                 }
                             }
+                        }
+                    }
+
+                    Rectangle {
+                        id: stickyDate
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        anchors.top: parent.top; anchors.topMargin: 6
+                        width: pinnedLabel.implicitWidth + 24; height: 28; radius: 14
+                        visible: opacity > 0
+                        opacity: msgList.pinnedDay !== "" && dateTimeout.running ? 1 : 0
+                        Behavior on opacity { NumberAnimation { duration: 130 } }
+                        Timer { id: dateTimeout; interval: 1300 }
+                        color: t.raised; border.color: t.line
+                        Text {
+                            id: pinnedLabel
+                            anchors.centerIn: parent
+                            text: msgList.pinnedDay; color: t.text2
+                            font.pixelSize: 12; font.weight: Font.DemiBold
                         }
                     }
 
@@ -2746,7 +2816,7 @@ ApplicationWindow {
                                         selectionColor: t.accent
                                         selectedTextColor: t.accentFg
                                         wrapMode: TextArea.Wrap
-                                        font.pixelSize: 15
+                                        font.pixelSize: root.messageSize
                                         background: null
                                         topPadding: 12
                                         bottomPadding: 12
@@ -6824,7 +6894,7 @@ ApplicationWindow {
 
                             Repeater {
                                 model: [
-                                    { id: "page",    title: "Page layout",   desc: "Clean full-width document stream without chat bubbles.", active: root.pageLayout },
+                                    { id: "page",    title: "Page layout",   desc: "Messages in one column, grouped by sender.", active: root.pageLayout },
                                     { id: "bubbles", title: "Bubble layout", desc: "Classic left/right message bubbles over dotted canvas.",  active: !root.pageLayout }
                                 ]
                                 delegate: Rectangle {
@@ -6873,6 +6943,55 @@ ApplicationWindow {
                                     }
                                     HoverHandler { cursorShape: Qt.PointingHandCursor }
                                     TapHandler { onTapped: root.call("layout", layCard.modelData.id) }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: readingControls.implicitHeight + 28
+                            radius: 12; color: t.panel; border.color: t.line
+                            ColumnLayout {
+                                id: readingControls
+                                anchors.fill: parent; anchors.margins: 14; spacing: 10
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Text { text: "Message size"; color: t.text; font.weight: Font.DemiBold; Layout.preferredWidth: 128 }
+                                    Slider {
+                                        id: sizeSlider
+                                        Layout.fillWidth: true
+                                        from: 12; to: 24; stepSize: 1; snapMode: Slider.SnapAlways
+                                        value: root.messageSize
+                                        Accessible.name: "Message size"
+                                        onMoved: root.call("reading", String(Math.round(value)), String(root.columnWidth))
+                                    }
+                                    Text { text: root.messageSize + " px"; color: t.text2; Layout.preferredWidth: 64; horizontalAlignment: Text.AlignRight }
+                                }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Text { text: "Maximum width"; color: t.text; font.weight: Font.DemiBold; Layout.preferredWidth: 128 }
+                                    Slider {
+                                        id: widthSlider
+                                        Layout.fillWidth: true
+                                        from: 420; to: 1080; stepSize: 20; snapMode: Slider.SnapAlways
+                                        value: root.columnWidth
+                                        Accessible.name: "Maximum message width"
+                                        onMoved: root.call("reading", String(root.messageSize), String(Math.round(value)))
+                                    }
+                                    Text { text: root.columnWidth + " px"; color: t.text2; Layout.preferredWidth: 64; horizontalAlignment: Text.AlignRight }
+                                }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: "See you tomorrow at 10!"
+                                        font.pixelSize: root.messageSize; color: t.text; wrapMode: Text.Wrap
+                                    }
+                                    Button {
+                                        text: "Reset"; flat: true
+                                        enabled: root.messageSize !== 15 || root.columnWidth !== 680
+                                        onClicked: root.call("reading", "15", "680")
+                                    }
                                 }
                             }
                         }
