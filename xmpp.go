@@ -525,23 +525,31 @@ func (x *XMPP) fetchBundle(ctx context.Context, sess *xmpp.Session, target jid.J
 }
 
 func (x *XMPP) syncMAM(ctx context.Context, sess *xmpp.Session) {
-	st := x.store.GetMAMState("")
+	x.syncArchive(func(q history.Query) (history.Result, error) {
+		return history.Fetch(ctx, q, jid.JID{}, sess)
+	})
+}
+
+func (x *XMPP) syncArchive(fetch func(history.Query) (history.Result, error)) {
+	// Older versions advanced the cursor even when every message failed
+	// to decode. Start a fresh, account-specific checkpoint to replay the
+	// recent archive once. AddMessage deduplicates previously saved rows.
+	checkpoint := "mam-v2:" + x.ownJID()
+	st := x.store.GetMAMState(checkpoint)
 	q := history.Query{Limit: 100}
 	if st.LastID != "" {
-		q.AfterID = st.LastID
+		q.PageID = st.LastID
 	} else {
-		// On a brand-new database without Gajim import, pull the last 14 days.
 		q.Start = time.Now().Add(-14 * 24 * time.Hour)
 	}
 	for page := 0; page < 10; page++ {
-		res, err := history.Fetch(ctx, q, jid.JID{}, sess)
+		res, err := fetch(q)
 		if err != nil {
 			return
 		}
 		if res.Set.Last != "" {
-			x.store.SetMAMState("", res.Set.Last, time.Now().Unix())
-			q.AfterID = res.Set.Last
-			q.Start = time.Time{}
+			x.store.SetMAMState(checkpoint, res.Set.Last, time.Now().Unix())
+			q.PageID = res.Set.Last
 		}
 		if res.Complete || res.Set.Last == "" {
 			return
@@ -635,13 +643,21 @@ type xmlPresencePayload struct {
 	} `xml:"vcard-temp:x:update x"`
 }
 
+// Mellium passes the opening tag separately. A new encoding/xml decoder
+// must see that tag itself to match the closing tag in the token stream.
+func decodeStanza(t xml.TokenReader, start *xml.StartElement, dst any) error {
+	return xml.NewTokenDecoder(xmlstream.MultiReader(xmlstream.Token(*start), t)).Decode(dst)
+}
+
 func (x *XMPP) handlePresence(t xmlstream.TokenReadEncoder, start *xml.StartElement) error {
 	p, err := stanza.NewPresence(*start)
 	if err != nil {
 		return nil
 	}
 	var payload xmlPresencePayload
-	_ = xml.NewTokenDecoder(t).DecodeElement(&payload, start)
+	if err := decodeStanza(t, start, &payload); err != nil {
+		return nil
+	}
 
 	fromBare := bareJID(p.From.String())
 	if fromBare == "" || fromBare == x.ownJID() {
@@ -785,11 +801,12 @@ type xmlForwarded struct {
 
 func (x *XMPP) handleMessage(ctx context.Context, t xmlstream.TokenReadEncoder, start *xml.StartElement) error {
 	var msg xmlMessageFull
-	if err := xml.NewTokenDecoder(t).DecodeElement(&msg, start); err != nil {
+	if err := decodeStanza(t, start, &msg); err != nil {
 		return nil
 	}
-	// Dispatch async so we never hold Serve's stream lock during DB/crypto/reply work.
-	go x.processMessage(ctx, &msg, "", 0, false, false)
+	// Preserve OMEMO ratchet order and finish each archive page before
+	// history.Fetch advances its checkpoint. Network replies run separately.
+	x.processMessage(ctx, &msg, "", 0, false, false)
 	return nil
 }
 
@@ -848,6 +865,10 @@ func (x *XMPP) processMessage(ctx context.Context, m *xmlMessageFull, mamID stri
 
 	// 2. Unwrap MAM archive results.
 	if m.MAMResult != nil && m.MAMResult.Forwarded != nil && m.MAMResult.Forwarded.Message != nil {
+		// Only the personal archive may forward messages on behalf of contacts.
+		if m.From != "" && m.From != x.ownJID() {
+			return
+		}
 		ts := parseDelayTS(m.MAMResult.Forwarded.Delay)
 		x.processMessage(ctx, m.MAMResult.Forwarded.Message, m.MAMResult.ID, ts, true, false)
 		return
@@ -1079,7 +1100,6 @@ func (x *XMPP) processMessage(ctx context.Context, m *xmlMessageFull, mamID stri
 	isNew := x.store.AddMessage(msg, countUnread)
 	if stanzaID != "" {
 		x.store.SetMAMState(chat, stanzaID, ts)
-		x.store.SetMAMState("", stanzaID, ts)
 	}
 	if !isNew {
 		return
