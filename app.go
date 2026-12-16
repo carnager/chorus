@@ -1596,22 +1596,42 @@ func (a *App) contactList() []Contact {
 	return a.contacts
 }
 
+type sidebarFilter struct {
+	category, protocol string
+	archived           bool
+}
+
+func (f sidebarFilter) allowsProtocol(p string) bool {
+	return f.protocol == "" || f.protocol == p
+}
+
+func (f sidebarFilter) allowsChat(c Chat, searching bool) bool {
+	if !f.allowsProtocol(c.Proto()) {
+		return false
+	}
+	// Global search also finds archived chats. Scoped searches stay in their list.
+	if c.Archived != f.archived && !(searching && !f.archived && f.category == "") {
+		return false
+	}
+	switch f.category {
+	case "unread":
+		return c.Unread > 0
+	case "groups":
+		return isGroupChat(c.JID)
+	}
+	return true
+}
+
 func (a *App) refreshChats() {
 	q := strings.ToLower(strings.TrimSpace(a.root.Property("searchText").ToString()))
 	rawQ := strings.TrimSpace(a.root.Property("searchText").ToString())
-	filter := a.root.Property("chatFilter").ToString()
-	now := time.Now().Unix()
-	pass := func(c Chat) bool {
-		switch filter {
-		case "unread":
-			return c.Unread > 0
-		case "groups":
-			return isGroupChat(c.JID)
-		case ProtoWA, ProtoSig, ProtoXMPP:
-			return c.Proto() == filter
-		}
-		return true
+	filter := sidebarFilter{
+		category: a.root.Property("chatFilter").ToString(),
+		protocol: a.root.Property("protocolFilter").ToString(),
+		archived: a.showArchived,
 	}
+	now := time.Now().Unix()
+	unreadChats := 0
 	var keys []string
 	var rows [][]any
 	total, archivedCount, archivedUnread := 0, 0, 0
@@ -1660,6 +1680,9 @@ func (a *App) refreshChats() {
 		if !c.Muted(now) && !c.Archived {
 			total += c.Unread
 		}
+		if !c.Archived && c.Unread > 0 && filter.allowsProtocol(c.Proto()) {
+			unreadChats++
+		}
 		if c.Archived {
 			archivedCount++
 			if c.Unread > 0 {
@@ -1686,6 +1709,9 @@ func (a *App) refreshChats() {
 		}
 		exact := false
 		for _, c := range all {
+			if !filter.allowsChat(c, true) {
+				continue
+			}
 			name := a.chatTitle(c)
 			p, raw := splitChatID(c.JID)
 			var phone, username string
@@ -1704,13 +1730,20 @@ func (a *App) refreshChats() {
 				rows = append(rows, row(c, name))
 			}
 		}
+		// Categories and the archive only contain existing conversations.
+		if filter.archived || filter.category != "" {
+			break
+		}
 		n := 0
 		for _, ct := range a.contactList() {
-			if have[ct.JID] || n >= 50 {
+			if n >= 50 {
+				break
+			}
+			if have[ct.JID] {
 				continue
 			}
 			p, raw := splitChatID(ct.JID)
-			if matches(ct.Name, raw, ct.Phone, ct.Username) {
+			if filter.allowsProtocol(p) && matches(ct.Name, raw, ct.Phone, ct.Username) {
 				sub := protoLabel(p)
 				if ct.Username != "" {
 					sub += " · @" + ct.Username
@@ -1727,50 +1760,42 @@ func (a *App) refreshChats() {
 			}
 		}
 		if !exact {
-			if typedJID != "" {
+			if typedJID != "" && filter.allowsProtocol(ProtoXMPP) {
 				keys = append([]string{"number:xmpp:" + typedJID}, keys...)
 				rows = append([][]any{{ProtoXMPP + ":" + typedJID, "XMPP: " + typedJID, "Start a new XMPP chat", "", 0,
 					"", "@", protoColor(ProtoXMPP), false, false, false, "number", false, false, ProtoXMPP, protoShort(ProtoXMPP), protoColor(ProtoXMPP)}}, rows...)
-			} else if isUname {
+			} else if isUname && filter.allowsProtocol(ProtoSig) {
 				keys = append([]string{"number:sig:" + uname}, keys...)
 				rows = append([][]any{{ProtoSig + ":" + uname, "Signal: @" + uname, "Find Signal username", "", 0,
 					"", "@", protoColor(ProtoSig), false, false, false, "number", false, false, ProtoSig, protoShort(ProtoSig), protoColor(ProtoSig)}}, rows...)
 			} else if num != "" {
-				if a.isLoggedIn(ProtoSig) {
+				if filter.allowsProtocol(ProtoSig) && a.isLoggedIn(ProtoSig) {
 					keys = append([]string{"number:sig:" + num}, keys...)
 					rows = append([][]any{{ProtoSig + ":" + num, "Signal: +" + num, "Start Signal chat", "", 0,
 						"", "+", protoColor(ProtoSig), false, false, false, "number", false, false, ProtoSig, protoShort(ProtoSig), protoColor(ProtoSig)}}, rows...)
 				}
-				if a.isLoggedIn(ProtoWA) {
+				if filter.allowsProtocol(ProtoWA) && a.isLoggedIn(ProtoWA) {
 					keys = append([]string{"number:wa:" + num}, keys...)
 					rows = append([][]any{{ProtoWA + ":" + num, "WhatsApp: +" + num, "Start WhatsApp chat", "", 0,
 						"", "+", protoColor(ProtoWA), false, false, false, "number", false, false, ProtoWA, protoShort(ProtoWA), protoColor(ProtoWA)}}, rows...)
 				}
 			}
 		}
-	case a.showArchived:
-		keys = append(keys, "back")
-		rows = append(rows, []any{"", "Archived chats", "", "", 0, "", "", "", false, false, false, "back", false, false, "", "", ""})
-		for _, c := range all {
-			if c.Archived {
-				keys = append(keys, c.JID)
-				rows = append(rows, row(c, a.chatTitle(c)))
-			}
-		}
 	default:
-		if archivedCount > 0 && filter == "" {
+		if archivedCount > 0 && filter == (sidebarFilter{}) {
 			keys = append(keys, "archive")
 			rows = append(rows, []any{"", "Archived", plural(archivedCount, "chat"), "", archivedUnread,
 				"", "", "", false, false, false, "archive", false, false, "", "", ""})
 		}
 		for _, c := range all {
-			if !c.Archived && pass(c) {
+			if filter.allowsChat(c, false) {
 				keys = append(keys, c.JID)
 				rows = append(rows, row(c, a.chatTitle(c)))
 			}
 		}
 	}
 	a.chats.Update(keys, rows)
+	a.set("unreadChats", unreadChats)
 	a.set("totalUnread", total)
 	a.tray.SetUnread(total)
 	a.set("showArchived", a.showArchived)

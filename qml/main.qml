@@ -198,6 +198,13 @@ ApplicationWindow {
     property int raiseRequest: 0
     property string searchText: search.text
     property string chatFilter: ""
+    property string protocolFilter: ""
+    property int unreadChats: 0
+    readonly property bool filtered: chatFilter !== "" || protocolFilter !== ""
+    function clearFilters() {
+        chatFilter = ""
+        protocolFilter = ""
+    }
     readonly property bool isDark: t.dark
     property bool trayAvailable: false
     property bool portalOK: false
@@ -330,8 +337,9 @@ ApplicationWindow {
     onInfoOpenChanged: if (infoOpen) call("info")
     property string numberResolved: ""
     onNumberResolvedChanged: if (numberResolved !== "") { search.text = ""; composer.forceActiveFocus() }
-    onChatFilterChanged: call("search")
-    onSearchTextChanged: call("search")
+    onChatFilterChanged: chatList.refresh()
+    onProtocolFilterChanged: chatList.refresh()
+    onSearchTextChanged: chatList.refresh()
     onStatusTextChanged: if (statusText !== "") statusTimer.restart()
     Timer { id: statusTimer; interval: 8000; onTriggered: root.statusText = "" }
     onSoundRequestChanged: messageChime.play()
@@ -699,6 +707,11 @@ ApplicationWindow {
     }
 
     Shortcut {
+        sequence: "Ctrl+L"
+        enabled: search.visible && !root.settingsOpen && !editor.opened && !viewer.opened && !switcher.opened && !reviewSend.opened
+        onActivated: { search.forceActiveFocus(); search.selectAll() }
+    }
+    Shortcut {
         sequence: "Ctrl+K"
         enabled: !root.settingsOpen && !editor.opened && !viewer.opened
         onActivated: switcher.opened ? switcher.close() : switcher.open()
@@ -888,6 +901,11 @@ ApplicationWindow {
                     Layout.leftMargin: 20
                     Layout.rightMargin: 10
                     spacing: 2
+                    IconButton {
+                        visible: root.showArchived
+                        iconName: "back"; tip: "Back to chats"
+                        onClicked: chatList.toggleArchive()
+                    }
                     AppMark { size: 26; visible: !root.showArchived; Layout.rightMargin: 8 }
                     Text {
                         Layout.fillWidth: true
@@ -906,7 +924,12 @@ ApplicationWindow {
                     IconButton {
                         iconName: "compose"
                         tip: "New chat — search a contact, phone number, @username or JID"
-                        onClicked: { search.forceActiveFocus(); search.selectAll() }
+                        onClicked: {
+                            if (root.showArchived) chatList.toggleArchive()
+                            root.clearFilters()
+                            search.forceActiveFocus()
+                            search.selectAll()
+                        }
                     }
                     IconButton {
                         iconName: "settings"
@@ -939,15 +962,18 @@ ApplicationWindow {
                         anchors.right: clearSearch.left
                         anchors.verticalCenter: parent.verticalCenter
                         leftPadding: 10
-                        placeholderText: "Search or start a new chat"
+                        placeholderText: root.showArchived ? "Search archived chats" :
+                            root.chatFilter === "unread" ? "Search unread chats" :
+                            root.chatFilter === "groups" ? "Search groups" : "Search or start a new chat"
                         placeholderTextColor: t.text3
                         color: t.text
                         font.pixelSize: 14
                         background: null
                         // refreshing happens in root.onSearchTextChanged, once the binding has updated
                         Keys.onEscapePressed: { text = ""; composer.forceActiveFocus() }
-                        Keys.onDownPressed: chatList.forceActiveFocus()
-                        onAccepted: if (chatList.count > 0) { chatList.activate(0); composer.forceActiveFocus() }
+                        Keys.onDownPressed: chatList.browse(1)
+                        Keys.onUpPressed: chatList.browse(-1)
+                        onAccepted: chatList.activate(chatList.currentIndex < 0 ? 0 : chatList.currentIndex)
                     }
                     IconButton {
                         id: clearSearch
@@ -957,11 +983,12 @@ ApplicationWindow {
                         visible: search.text !== ""
                         width: visible ? 32 : 0
                         size: 32; iconSize: 15; iconName: "x"
-                        onClicked: search.text = ""
+                        tip: "Clear search"
+                        onClicked: { search.text = ""; search.forceActiveFocus() }
                     }
                 }
 
-                // filter chips (all fit cleanly on one row)
+                // Category and protocol filters can be combined.
                 Row {
                     Layout.fillWidth: true
                     Layout.leftMargin: 14
@@ -969,7 +996,7 @@ ApplicationWindow {
                     Layout.topMargin: 10
                     Layout.bottomMargin: 6
                     spacing: 4
-                    visible: search.text === "" && !root.showArchived
+                    visible: !root.showArchived
                     component SideChip: AbstractButton {
                         id: sc
                         property bool active: false
@@ -1005,11 +1032,27 @@ ApplicationWindow {
                         }
                     }
                     SideChip { text: "All"; active: root.chatFilter === ""; onClicked: root.chatFilter = "" }
-                    SideChip { text: "Unread"; active: root.chatFilter === "unread"; onClicked: root.chatFilter = "unread" }
-                    SideChip { text: "Groups"; active: root.chatFilter === "groups"; onClicked: root.chatFilter = "groups" }
-                    SideChip { text: "WA"; dot: "#25d366"; active: root.chatFilter === "wa"; onClicked: root.chatFilter = "wa" }
-                    SideChip { text: "Sig"; dot: "#3a76f0"; active: root.chatFilter === "sig"; onClicked: root.chatFilter = "sig" }
-                    SideChip { text: "XMPP"; dot: "#e88d2a"; active: root.chatFilter === "xmpp"; onClicked: root.chatFilter = "xmpp" }
+                    SideChip {
+                        text: "Unread" + (root.unreadChats ? " " + (root.unreadChats > 99 ? "99+" : root.unreadChats) : "")
+                        active: root.chatFilter === "unread"
+                        onClicked: root.chatFilter = active ? "" : "unread"
+                    }
+                    SideChip { text: "Groups"; active: root.chatFilter === "groups"; onClicked: root.chatFilter = active ? "" : "groups" }
+                    SideChip {
+                        id: protocolChip
+                        text: (({ wa: "WhatsApp", sig: "Signal", xmpp: "XMPP" })[root.protocolFilter] || "Services") + " ▾"
+                        active: root.protocolFilter !== ""
+                        dot: active ? root.protoColorFor(root.protocolFilter) : "transparent"
+                        onClicked: serviceMenu.open()
+                        ThemedMenu {
+                            id: serviceMenu
+                            x: parent.width - width; y: parent.height + 4
+                            MenuEntry { text: "All services"; iconName: !root.protocolFilter ? "check" : ""; onTriggered: root.protocolFilter = "" }
+                            MenuEntry { text: "WhatsApp"; iconName: root.protocolFilter === "wa" ? "check" : ""; onTriggered: root.protocolFilter = "wa" }
+                            MenuEntry { text: "Signal"; iconName: root.protocolFilter === "sig" ? "check" : ""; onTriggered: root.protocolFilter = "sig" }
+                            MenuEntry { text: "XMPP"; iconName: root.protocolFilter === "xmpp" ? "check" : ""; onTriggered: root.protocolFilter = "xmpp" }
+                        }
+                    }
                 }
 
                 ListView {
@@ -1024,11 +1067,34 @@ ApplicationWindow {
                     ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
                     keyNavigationEnabled: false
 
+                    currentIndex: -1
+                    function refresh() {
+                        root.call("search")
+                        currentIndex = -1
+                        positionViewAtBeginning()
+                    }
+                    function toggleArchive() {
+                        search.text = ""
+                        root.call("toggleArchived")
+                        currentIndex = -1
+                        positionViewAtBeginning()
+                    }
+                    function browse(direction) {
+                        if (!count) return
+                        if (currentIndex < 0) currentIndex = direction > 0 ? 0 : count - 1
+                        else currentIndex = (currentIndex + direction + count) % count
+                        positionViewAtIndex(currentIndex, ListView.Contain)
+                    }
                     function activate(i) {
+                        if (i < 0 || i >= count) return
                         var kind = chatKindAt(i), jid = chatJidAt(i)
-                        if (kind === "archive" || kind === "back") root.call("toggleArchived")
+                        if (kind === "archive") toggleArchive()
                         else if (kind === "number") root.call("newChat", jid)
-                        else { root.call("open", jid); if (search.text !== "") search.text = "" }
+                        else {
+                            root.call("open", jid)
+                            search.text = ""
+                            composer.forceActiveFocus()
+                        }
                     }
                     // next chat with unread messages in list order, wrapping around
                     function stepUnread(d) {
@@ -1049,15 +1115,17 @@ ApplicationWindow {
                         var cur = -1
                         for (var i = 0; i < count; i++)
                             if (chatJidAt(i) === root.currentJid) { cur = i; break }
-                        var n = cur + d
+                        var n = cur < 0 && d < 0 ? count - 1 : cur + d
                         while (n >= 0 && n < count && chatKindAt(n) !== "chat") n += d
                         if (n < 0 || n >= count) return
                         root.call("open", chatJidAt(n))
                         positionViewAtIndex(n, ListView.Contain)
                     }
-                    Keys.onDownPressed: step(1)
-                    Keys.onUpPressed: step(-1)
-                    Keys.onReturnPressed: composer.forceActiveFocus()
+                    Keys.onDownPressed: browse(1)
+                    Keys.onUpPressed: browse(-1)
+                    Keys.onReturnPressed: activate(currentIndex)
+                    Keys.onEnterPressed: activate(currentIndex)
+                    Keys.onEscapePressed: search.forceActiveFocus()
 
                     property real savedY: 0
                     Connections {
@@ -1066,12 +1134,30 @@ ApplicationWindow {
                         function onModelReset() { chatList.contentY = chatList.savedY }
                     }
 
-                    Text {
+                    Column {
                         anchors.centerIn: parent
                         visible: chatList.count === 0
-                        text: search.text !== "" ? "No chats or contacts found" : (root.chatFilter === "unread" ? "No unread chats" : root.chatFilter === "groups" ? "No group chats" : root.chatFilter !== "" ? "No " + ({wa: "WhatsApp", sig: "Signal", xmpp: "XMPP"})[root.chatFilter] + " chats" : "No chats yet")
-                        color: t.text3
-                        font.pixelSize: 14
+                        spacing: 8
+                        Text {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            text: search.text.trim() ? "No matching results" : root.showArchived ? "No archived chats" :
+                                root.chatFilter === "unread" ? "No unread chats" : root.chatFilter === "groups" ? "No group chats" :
+                                root.protocolFilter ? "No chats on this service" : "No chats yet"
+                            color: t.text2
+                            font.pixelSize: 14
+                        }
+                        Button {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            visible: root.filtered || search.text !== "" || root.showArchived
+                            text: root.filtered ? "Clear filters" : search.text !== "" ? "Clear search" : "Back to chats"
+                            flat: true
+                            onClicked: {
+                                if (root.filtered) root.clearFilters()
+                                else if (search.text !== "") search.text = ""
+                                else chatList.toggleArchive()
+                                search.forceActiveFocus()
+                            }
+                        }
                     }
 
                     delegate: Item {
@@ -1095,7 +1181,7 @@ ApplicationWindow {
                         required property string protoLabel
                         required property string protoColor
                         width: ListView.view.width
-                        height: rowKind === "back" ? 46 : 60
+                        height: 60
                         readonly property bool current: rowKind === "chat" && jid === root.currentJid
                         readonly property bool special: rowKind === "archive" || rowKind === "number"
 
@@ -1107,6 +1193,8 @@ ApplicationWindow {
                             anchors.bottomMargin: 1
                             radius: 10
                             color: row.current ? t.selected : (ma.containsMouse ? t.hover : "transparent")
+                            border.width: (search.activeFocus || chatList.activeFocus) && row.index === chatList.currentIndex ? 2 : 0
+                            border.color: t.accent
                             Rectangle {
                                 visible: row.current
                                 width: 3; height: 24; radius: 1.5
@@ -1115,19 +1203,8 @@ ApplicationWindow {
                             }
                         }
 
-                        // "← Archived" back row
-                        Row {
-                            visible: row.rowKind === "back"
-                            anchors.verticalCenter: parent.verticalCenter
-                            x: 22
-                            spacing: 14
-                            Icon { name: "back"; size: 18; tint: t.text2; anchors.verticalCenter: parent.verticalCenter }
-                            Text { text: "Back to chats"; color: t.text2; font.pixelSize: 14; font.weight: Font.Medium; anchors.verticalCenter: parent.verticalCenter }
-                        }
-
                         Avatar {
                             id: av
-                            visible: row.rowKind !== "back"
                             width: 40; height: 40
                             anchors.left: parent.left
                             anchors.leftMargin: 18
@@ -1149,7 +1226,6 @@ ApplicationWindow {
                         }
                         Text {
                             id: nameText
-                            visible: row.rowKind !== "back"
                             anchors.left: av.right
                             anchors.leftMargin: 12
                             anchors.right: timeText.visible ? timeText.left : parent.right
@@ -1184,7 +1260,6 @@ ApplicationWindow {
                         }
                         Text {
                             id: previewText
-                            visible: row.rowKind !== "back"
                             anchors.left: draftTag.visible ? draftTag.right : nameText.left
                             anchors.leftMargin: draftTag.visible ? 5 : 0
                             anchors.right: icons.left
@@ -1205,6 +1280,7 @@ ApplicationWindow {
                             anchors.rightMargin: 20
                             y: 32
                             spacing: 6
+                            Icon { visible: row.archived && !root.showArchived; name: "archive"; size: 15; tint: t.text3; anchors.verticalCenter: parent.verticalCenter }
                             Icon { visible: row.muted; name: "mute"; size: 15; tint: t.text3; anchors.verticalCenter: parent.verticalCenter }
                             Icon { visible: row.pinned; name: "pin"; size: 15; tint: t.text3; anchors.verticalCenter: parent.verticalCenter; rotation: 45 }
                             Rectangle {
@@ -1234,7 +1310,6 @@ ApplicationWindow {
                                     return
                                 }
                                 chatList.activate(row.index)
-                                if (row.rowKind === "chat" || row.rowKind === "contact") composer.forceActiveFocus()
                             }
                         }
                     }
@@ -7062,6 +7137,7 @@ ApplicationWindow {
                                 Repeater {
                                     model: [
                                         { k: "Ctrl + K", desc: "Quick switcher across all chats & contacts" },
+                                        { k: "Ctrl + L", desc: "Focus sidebar search" },
                                         { k: "Ctrl + F", desc: "Search messages in current chat" },
                                         { k: "Ctrl + ,", desc: "Open or close Settings" },
                                         { k: "Ctrl + E", desc: "Toggle emoji picker" },
