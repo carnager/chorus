@@ -788,7 +788,10 @@ ApplicationWindow {
         if (attachments.length > 0) {
             // the caption goes on the first file that can carry one (audio can't)
             var c = 0
-            while (c < attachments.length - 1 && fileIcon(attachments[c]) === "music") c++
+            while (c < attachments.length - 1 && fileIcon(attachments[c]) === "music") {
+                if (currentProto === "wa" && attachments[c].toLowerCase().endsWith(".wav")) break
+                c++
+            }
             for (var i = 0; i < attachments.length; i++)
                 call("sendFile", attachments[i], i === c ? text : "", i === 0 ? replyId : "")
             attachments = []

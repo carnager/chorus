@@ -968,6 +968,24 @@ func (w *WA) SendText(chat, text, quoteID string, withPreview bool) error {
 	return w.send(chat, msg, Msg{Text: text})
 }
 
+// Use the same media type for upload encryption and the outgoing message.
+// WAV files travel as documents to preserve the original file and caption.
+func waUploadType(base string) whatsmeow.MediaType {
+	switch base {
+	case "image/jpeg", "image/png", "image/webp":
+		return whatsmeow.MediaImage
+	case "audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave":
+		return whatsmeow.MediaDocument
+	}
+	if strings.HasPrefix(base, "video/") {
+		return whatsmeow.MediaVideo
+	}
+	if strings.HasPrefix(base, "audio/") {
+		return whatsmeow.MediaAudio
+	}
+	return whatsmeow.MediaDocument
+}
+
 func (w *WA) SendFile(chat, path, caption, quoteID string) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -985,14 +1003,15 @@ func (w *WA) SendFile(chat, path, caption, quoteID string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
+	kind := waUploadType(base)
+	up, err := w.cli.Upload(ctx, data, kind)
+	if err != nil {
+		return err
+	}
 	local := Msg{Text: caption}
 	var msg *waE2E.Message
-	switch {
-	case base == "image/jpeg" || base == "image/png" || base == "image/webp":
-		up, err := w.cli.Upload(ctx, data, whatsmeow.MediaImage)
-		if err != nil {
-			return err
-		}
+	switch kind {
+	case whatsmeow.MediaImage:
 		thumb, wd, ht := makeThumb(data)
 		msg = &waE2E.Message{ImageMessage: &waE2E.ImageMessage{
 			Caption: proto.String(caption), Mimetype: proto.String(base),
@@ -1002,11 +1021,7 @@ func (w *WA) SendFile(chat, path, caption, quoteID string) error {
 			ContextInfo: ci,
 		}}
 		local.Kind, local.Media = "image", copyToCache(w.mediaDir, data, filepath.Ext(path))
-	case strings.HasPrefix(base, "video/"):
-		up, err := w.cli.Upload(ctx, data, whatsmeow.MediaVideo)
-		if err != nil {
-			return err
-		}
+	case whatsmeow.MediaVideo:
 		vm := &waE2E.VideoMessage{
 			Caption: proto.String(caption), Mimetype: proto.String(base),
 			URL: &up.URL, DirectPath: &up.DirectPath, MediaKey: up.MediaKey,
@@ -1024,11 +1039,7 @@ func (w *WA) SendFile(chat, path, caption, quoteID string) error {
 		if caption == "" {
 			local.Text = "🎬 " + filepath.Base(path)
 		}
-	case strings.HasPrefix(base, "audio/"):
-		up, err := w.cli.Upload(ctx, data, whatsmeow.MediaAudio)
-		if err != nil {
-			return err
-		}
+	case whatsmeow.MediaAudio:
 		msg = &waE2E.Message{AudioMessage: &waE2E.AudioMessage{
 			Mimetype: proto.String(base),
 			URL:      &up.URL, DirectPath: &up.DirectPath, MediaKey: up.MediaKey,
@@ -1042,10 +1053,6 @@ func (w *WA) SendFile(chat, path, caption, quoteID string) error {
 		}
 		return w.SendText(chat, caption, "", false)
 	default:
-		up, err := w.cli.Upload(ctx, data, whatsmeow.MediaDocument)
-		if err != nil {
-			return err
-		}
 		name := filepath.Base(path)
 		msg = &waE2E.Message{DocumentMessage: &waE2E.DocumentMessage{
 			FileName: proto.String(name), Title: proto.String(name), Caption: proto.String(caption), Mimetype: proto.String(mt),
