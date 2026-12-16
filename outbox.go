@@ -171,6 +171,13 @@ func (a *App) outboxAction(id, action, text string) {
 		}
 		switch action {
 		case "discard":
+			discarded := *o
+			a.offerUndo(o.Chat, "Unsent message discarded", func() {
+				// Restore the failed entry without scheduling a send.
+				a.outbox = append(a.outbox, discarded)
+				a.updateOutbox()
+				a.Status("Restored to outbox")
+			})
 			a.outbox = append(a.outbox[:i], a.outbox[i+1:]...)
 			a.updateOutbox()
 		case "retry", "edit", "save":

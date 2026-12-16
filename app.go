@@ -69,6 +69,8 @@ type App struct {
 
 	// main-thread state
 	outbox           []outgoing
+	undoChat         string
+	undoAction       func()
 	transfers        map[string]*transfer
 	failedDownloads  map[string]downloadFailure
 	current          string
@@ -209,6 +211,7 @@ func NewApp(qapp *qt.QApplication, ms *MsgStore, av *Avatars, em *EmojiDB, pm *P
 	a.root.SetProperty("emojiGroups", qt.NewQVariant15(groups))
 	a.setEmojis(em.Recent())
 	a.muteAll = ms.Setting("muteAll") == "1"
+	a.set("reducedMotion", ms.Setting("reducedMotion") == "1")
 	a.set("muteAll", a.muteAll)
 	a.set("pageLayout", ms.Setting("layout") != "bubbles")
 	a.set("messageSize", readingValue(ms.Setting("messageSize"), 15, 12, 24))
@@ -334,11 +337,11 @@ func (a *App) async(what string, f func() error) {
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				a.Status(fmt.Sprintf("%s crashed: %v", what, r))
+				a.statusError(fmt.Sprintf("%s crashed: %v", what, r))
 			}
 		}()
 		if err := f(); err != nil {
-			a.Status(what + " failed: " + err.Error())
+			a.statusError(what + " failed: " + err.Error())
 		}
 	}()
 }
@@ -751,6 +754,8 @@ func (a *App) command(cmd, x, y, z string) {
 		} else {
 			a.edits[x] = y
 		}
+	case "dropFiles":
+		a.handleDrop(chat, x)
 	case "attachmentSizes":
 		var paths []string
 		if json.Unmarshal([]byte(x), &paths) != nil {
@@ -814,7 +819,7 @@ func (a *App) command(cmd, x, y, z string) {
 			}
 			go func() {
 				if err := a.portal.OpenWith(p); err != nil {
-					a.Status("Open with failed: " + err.Error())
+					a.statusError("Open with failed: " + err.Error())
 				}
 			}()
 		})
@@ -856,7 +861,7 @@ func (a *App) command(cmd, x, y, z string) {
 		go func() {
 			u, err := a.portal.OpenFiles("Send files")
 			if err != nil && err != errCancelled {
-				a.Status("File chooser failed: " + err.Error())
+				a.statusError("File chooser failed: " + err.Error())
 			}
 			if len(u) > 0 {
 				mainthread.Start(func() {
@@ -934,7 +939,7 @@ func (a *App) command(cmd, x, y, z string) {
 		a.withMedia(chat, x, cmd, func(p string) {
 			img := qt.NewQImage8(p)
 			if img.IsNull() {
-				a.Status("Couldn't read this image")
+				a.statusError("Couldn't read this image")
 				return
 			}
 			qt.QGuiApplication_Clipboard().SetImage(img)
@@ -976,12 +981,12 @@ func (a *App) command(cmd, x, y, z string) {
 			a.async("Pin", func() error { return b.SetPinned(x, y == "1") })
 		}
 	case "archive":
-		if y == "1" && x == a.current {
-			a.closeChat()
-		}
-		if b := a.backendFor(x); b != nil {
-			a.async("Archive", func() error { return b.SetArchived(x, y == "1") })
-		}
+		a.archive(x, y == "1")
+	case "undoNotice":
+		a.finishUndo(x == "restore")
+	case "reducedMotion":
+		a.store.SetSetting("reducedMotion", x)
+		a.set("reducedMotion", x == "1")
 	case "deleteChat":
 		if b := a.backendFor(x); b != nil {
 			a.async("Delete chat", func() error { return b.DeleteChat(x) })
@@ -1026,14 +1031,14 @@ func (a *App) command(cmd, x, y, z string) {
 		proto, raw := splitChatID(x)
 		b := a.backends[proto]
 		if b == nil {
-			a.Status("Account not available for " + x)
+			a.statusError("Account not available for " + x)
 			return
 		}
 		a.Status("Looking up " + raw + "…")
 		go func() {
 			jid, err := b.CheckContact(raw)
 			if err != nil {
-				a.Status(err.Error())
+				a.statusError(err.Error())
 				return
 			}
 			a.Status("")
@@ -1429,13 +1434,23 @@ func (a *App) ProtoStatus(proto, text string) {
 	a.protoStatus[proto] = text
 	a.protoMu.Unlock()
 	a.refreshAccountsJSON()
-	if text != "" && text != "Connected" && !strings.HasPrefix(text, "Syncing message history") {
-		a.Status(protoLabel(proto) + ": " + text)
+	// The account banner tracks connection attempts. Avoid a new toast per retry.
+	if text == "" || text == "Connected" || strings.HasPrefix(text, "Syncing message history") ||
+		strings.HasPrefix(text, "Connecting") || strings.HasPrefix(text, "Reconnect in ") ||
+		strings.HasPrefix(text, "Disconnected") {
+		return
 	}
+	a.Status(protoLabel(proto) + ": " + text)
 }
 
-func (a *App) Status(text string) {
-	mainthread.Start(func() { a.set("statusText", text) })
+func (a *App) Status(text string)      { a.showStatus(text, false) }
+func (a *App) statusError(text string) { a.showStatus(text, true) }
+func (a *App) showStatus(text string, failed bool) {
+	mainthread.Start(func() {
+		a.set("statusText", "")
+		a.set("statusError", failed)
+		a.set("statusText", text)
+	})
 }
 
 func (a *App) Changed(chat string)         { a.markDirty(chat) }
@@ -1443,6 +1458,9 @@ func (a *App) PresenceChanged(chat string) { a.markDirty("~" + chat) }
 
 func (a *App) ChatRemoved(chat string) {
 	mainthread.Start(func() {
+		if a.undoChat == chat {
+			a.finishUndo(false)
+		}
 		for key, tr := range a.transfers {
 			if tr.chat == chat {
 				tr.stop()

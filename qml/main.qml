@@ -67,11 +67,23 @@ ApplicationWindow {
     onReadingLatestChanged: if (readingLatest && currentJid !== "") call("latest", currentJid)
     readonly property var currentAccount: accountsList.find(a => a.id === currentProto) || null
     readonly property bool offline: currentAccount !== null && !currentAccount.connected
+    function connectionState(account) {
+        if (!account || !account.loggedIn) return "Not linked"
+        if (account.connected) return "Connected"
+        var status = account.status || ""
+        if (/^Reconnect in |^Disconnected, reconnecting/i.test(status)) return "Reconnecting"
+        if (/^connecting|linked! connecting/i.test(status)) return "Connecting"
+        return "Offline"
+    }
     readonly property string accountNotice: {
         if (!currentAccount) return ""
         var status = currentAccount.status || ""
-        if (offline) return currentProtoLabel + " · " + (!currentAccount.loggedIn ? "Account not linked" :
-            status && status !== "Connected" ? status : "Offline")
+        if (offline) {
+            var state = connectionState(currentAccount)
+            var detail = currentAccount.loggedIn && status && status !== "Connected" ? status : state
+            if (state === "Offline" && detail !== state) detail = "Offline · " + detail
+            return currentProtoLabel + " · " + detail
+        }
         return status && status !== "Connected" && status !== "Connecting…" ? status : ""
     }
     property string currentName: ""
@@ -93,6 +105,21 @@ ApplicationWindow {
     property bool currentHasLoadOlder: false
     property string accountsJSON: "[]"
     readonly property var accountsList: { try { return JSON.parse(accountsJSON) } catch (e) { return [] } }
+    // Report transitions once, without startup notices for every account.
+    property var lastConnection: ({})
+    onAccountsListChanged: {
+        for (var account of accountsList) {
+            var id = account.id
+            if (!account.loggedIn) { delete lastConnection[id]; continue }
+            if (account.connected) {
+                if (lastConnection[id] === "lost") notify(account.label + " reconnected")
+                lastConnection[id] = "online"
+            } else if (lastConnection[id] === "online") {
+                lastConnection[id] = "lost"
+                notify(account.label + " disconnected", true)
+            }
+        }
+    }
     readonly property int linkedAccountCount: {
         var n = 0
         for (var i = 0; i < accountsList.length; i++) if (accountsList[i].loggedIn) n++
@@ -129,6 +156,11 @@ ApplicationWindow {
         return t.accent
     }
     property bool settingsOpen: false
+    onSettingsOpenChanged: Qt.callLater(function() {
+        if (root.settingsOpen) settingsBack.forceActiveFocus(Qt.TabFocusReason)
+        else if (root.currentJid) composer.forceActiveFocus()
+        else search.forceActiveFocus()
+    })
     property string settingsTab: "general"
     function openSettings(tab) {
         if (tab) settingsTab = tab
@@ -186,7 +218,17 @@ ApplicationWindow {
     }
     property string messageSound: ""
     property int soundRequest: 0
+    property bool reducedMotion: false
     property string statusText: ""
+    property bool statusError: false
+    property string undoText: ""
+    property string droppedFiles: ""
+    onDroppedFilesChanged: if (droppedFiles) addAttachments(JSON.parse(droppedFiles))
+    function notify(text, failed) {
+        statusError = !!failed
+        statusText = ""
+        statusText = text
+    }
     property string qrSource: ""
     property bool loggedIn: false
     property bool hasMore: false
@@ -323,6 +365,9 @@ ApplicationWindow {
 
     onRaiseRequestChanged: { root.show(); root.raise(); root.requestActivate(); composer.forceActiveFocus() }
     onCurrentJidChanged: {
+        msgMenu.close()
+        if (emojiPicker.reactMode) emojiPicker.close()
+        forwardPicker.close()
         reviewSend.close()
         if (draftJid !== "") saveDraft(draftJid)
         cancelCompose(); attachments = []; composer.text = ""
@@ -340,9 +385,67 @@ ApplicationWindow {
     onChatFilterChanged: chatList.refresh()
     onProtocolFilterChanged: chatList.refresh()
     onSearchTextChanged: chatList.refresh()
-    onStatusTextChanged: if (statusText !== "") statusTimer.restart()
-    Timer { id: statusTimer; interval: 8000; onTriggered: root.statusText = "" }
-    onSoundRequestChanged: messageChime.play()
+    component Notice: Rectangle {
+        id: notice
+        required property string label
+        property bool failed: false
+        property bool reversible: false
+        signal dismiss()
+        width: parent.width
+        height: noticeContent.implicitHeight + 16
+        visible: label !== ""
+        radius: 12
+        color: t.raised
+        border.color: failed ? t.danger : t.line
+        onLabelChanged: {
+            if (!label) { timeout.stop(); return }
+            timeout.restart()
+            if (Accessible.announce) Accessible.announce(label)
+        }
+        Timer {
+            id: timeout
+            interval: notice.failed || notice.reversible ? 10000 : 5000
+            onTriggered: {
+                if (noticeHover.hovered || notice.activeFocus || undoButton.activeFocus || dismissButton.activeFocus) restart()
+                else notice.dismiss()
+            }
+        }
+        MouseArea { anchors.fill: parent }
+        HoverHandler { id: noticeHover }
+        RowLayout {
+            id: noticeContent
+            anchors.left: parent.left; anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.leftMargin: 12; anchors.rightMargin: 6
+            spacing: 6
+            Icon { name: notice.reversible ? "undo" : "info"; size: 18; tint: notice.failed ? t.danger : t.accent }
+            Text {
+                Layout.fillWidth: true
+                text: notice.label; textFormat: Text.PlainText
+                color: t.text; font.pixelSize: 13; wrapMode: Text.Wrap
+                maximumLineCount: 4; elide: Text.ElideRight
+                ToolTip.visible: truncated && noticeHover.hovered
+                ToolTip.text: text
+            }
+            ActionButton {
+                id: undoButton
+                visible: notice.reversible; flat: true; text: "Undo"
+                ToolTip.visible: hovered || visualFocus
+                ToolTip.text: "Undo (Alt+Z)"
+                onClicked: root.call("undoNotice", "restore")
+            }
+            IconButton { id: dismissButton; size: 28; iconSize: 15; iconName: "x"; tip: "Dismiss"; onClicked: notice.dismiss() }
+        }
+    }
+    Column {
+        parent: Overlay.overlay
+        z: 100
+        anchors.left: parent.left; anchors.bottom: parent.bottom
+        anchors.margins: 12; width: root.settingsOpen ? 226 : 336; spacing: 6
+        Notice { label: root.statusText; failed: root.statusError; onDismiss: root.statusText = "" }
+        Notice { label: root.undoText; reversible: true; onDismiss: root.call("undoNotice", "dismiss") }
+    }
+
     SoundEffect { id: messageChime; source: root.messageSound }
 
     // ---- call into Go ----
@@ -375,16 +478,16 @@ ApplicationWindow {
         readonly property color line:      dark ? "#2b303a" : "#dde1e8"
         readonly property color text:      dark ? "#eaecef" : "#181a1f"
         readonly property color text2:     dark ? "#aeb4be" : "#4b515c"
-        readonly property color text3:     dark ? "#88909c" : "#666e7b"
-        readonly property color accent:    dark ? "#8b7bff" : "#5c49d8"
+        readonly property color text3:     dark ? "#a2aab8" : "#525b6a"
+        readonly property color accent:    dark ? "#a698ff" : "#5340cc"
         readonly property color accentSoft: dark ? "#252048" : "#ece8ff"
         readonly property color accentFg:  dark ? "#0f0c24" : "#ffffff"   // text and icons on accent
         readonly property color outBubble: dark ? "#2a234d" : "#eae5ff"
         readonly property color outText:   dark ? "#f1eeff" : "#1b1442"
         readonly property color ownTint:   dark ? "#1b182a" : "#f4f1ff"   // own runs, page layout
         readonly property color link:      dark ? "#a89bff" : "#4c38c7"
-        readonly property color read:      dark ? "#5cc8ff" : "#1a8fd6"
-        readonly property color danger:    dark ? "#ff6b6b" : "#d93636"
+        readonly property color read:      dark ? "#5cc8ff" : "#066ba4"
+        readonly property color danger:    dark ? "#ff8181" : "#bb252f"
         readonly property color dot:       dark ? "#0affffff" : "#0b000000"
     }
     // Controls (menus, dialogs, scrollbars, tooltips) take these colours
@@ -471,7 +574,12 @@ ApplicationWindow {
         sliders: '<line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/>',
         proto_wa: '<path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"/>',
         proto_sig: '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>',
-        proto_xmpp: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>'
+        // Broad, curved XMPP wings stay distinct from a close icon at avatar size.
+        proto_xmpp: '<g stroke="none">' +
+                    '<path fill="#28744d" d="M1 3 8 6C8 13 13 18 22 21 9 21 2 14 1 3Z"/>' +
+                    '<path fill="#73bc36" d="M1 3 8 6C8 10 9 12 11 15 5 13 2 9 1 3Z"/>' +
+                    '<path fill="#264668" d="M23 3 16 6C16 13 11 18 2 21 15 21 22 14 23 3Z"/>' +
+                    '<path fill="#ef861b" d="M23 3 16 6C16 10 15 12 13 15 19 13 22 9 23 3Z"/></g>'
     })
     // icon for an attachment, from its file name
     function fileIcon(name) {
@@ -523,7 +631,8 @@ ApplicationWindow {
         onWheel: (ev) => scrollBy(ev.angleDelta.y, ev.phase !== Qt.NoScrollPhase || ev.angleDelta.y === 0 ? ev.pixelDelta.y : 0)
         function scrollBy(angle, pixels) {
             if (!anim.running) { dest = flick.contentY; started() }
-            if (pixels !== 0) {
+            if (pixels !== 0 || root.reducedMotion) {
+                if (pixels === 0) pixels = angle / 120 * step
                 anim.stop()
                 flick.contentY = clamp(flick.contentY - pixels)
                 dest = flick.contentY
@@ -553,7 +662,17 @@ ApplicationWindow {
         enabled: parent.enabled
         cursorShape: Qt.PointingHandCursor
     }
-    component ClickableButton: AbstractButton { HandCursor {} }
+    component ClickableButton: AbstractButton {
+        focusPolicy: Qt.TabFocus
+        Accessible.name: text || (contentItem && contentItem.text !== undefined ? contentItem.text : ToolTip.text)
+        HandCursor {}
+        Rectangle {
+            visible: parent.visualFocus; z: 10
+            anchors.fill: parent; anchors.margins: -2
+            radius: Math.min(12, height / 2)
+            color: "transparent"; border.width: 2; border.color: t.accent
+        }
+    }
     component ActionButton: Button { HandCursor {} }
     component ActionCheckBox: CheckBox { HandCursor {} }
     component DragSlider: Slider {
@@ -584,7 +703,7 @@ ApplicationWindow {
         ToolTip.visible: tip !== "" && (hovered || visualFocus)
         ToolTip.text: tip
         ToolTip.delay: 600
-        background: Rectangle { border.width: ib.visualFocus ? 2 : 0; border.color: t.accent; radius: ib.size / 2; color: ib.down ? t.selected : (ib.hovered ? t.hover : "transparent") }
+        background: Rectangle { radius: ib.size / 2; color: ib.down ? t.selected : (ib.hovered ? t.hover : "transparent") }
         contentItem: Item {
             Icon { anchors.centerIn: parent; name: ib.iconName; size: ib.iconSize; tint: ib.hovered ? t.text : ib.tint }
         }
@@ -636,7 +755,7 @@ ApplicationWindow {
         implicitHeight: 30
         implicitWidth: label.implicitWidth + 26
         hoverEnabled: true
-        focusPolicy: Qt.NoFocus
+        focusPolicy: Qt.TabFocus
         background: Rectangle {
             radius: 15
             color: chip.active ? t.accentSoft : (chip.hovered ? t.hover : t.field)
@@ -715,32 +834,36 @@ ApplicationWindow {
         property int size: 17
         property color ringColor: t.panel
         visible: proto !== ""
+        ToolTip.visible: badgeHover.hovered
+        ToolTip.text: ({wa: "WhatsApp", sig: "Signal", xmpp: "XMPP"})[proto] || proto
+        ToolTip.delay: 500
+        HoverHandler { id: badgeHover }
         width: size; height: size
         radius: size / 2
-        color: root.protoColorFor(proto)
+        color: proto === "xmpp" ? "#f1f6fc" : root.protoColorFor(proto)
         border.width: size >= 24 ? 0 : 2
         border.color: ringColor
         Icon {
             anchors.centerIn: parent
             name: pb.proto === "wa" ? "proto_wa" : (pb.proto === "sig" ? "proto_sig" : "proto_xmpp")
-            size: Math.round(pb.size * 0.54)
+            size: Math.round(pb.size * (pb.proto === "xmpp" ? 0.76 : 0.54))
             tint: "#ffffff"
         }
     }
 
     Shortcut {
         sequence: "Ctrl+L"
-        enabled: search.visible && !root.settingsOpen && !editor.opened && !viewer.opened && !switcher.opened && !reviewSend.opened
+        enabled: search.visible && root.chatKeys
         onActivated: { search.forceActiveFocus(); search.selectAll() }
     }
     Shortcut {
         sequence: "Ctrl+K"
-        enabled: !root.settingsOpen && !editor.opened && !viewer.opened
+        enabled: root.chatKeys || switcher.opened
         onActivated: switcher.opened ? switcher.close() : switcher.open()
     }
     Shortcut {
         sequence: "Ctrl+,"
-        enabled: !editor.opened && !viewer.opened
+        enabled: root.settingsOpen || root.chatKeys
         onActivated: root.settingsOpen ? root.settingsOpen = false : root.openSettings(root.settingsTab)
     }
     Shortcut {
@@ -750,18 +873,36 @@ ApplicationWindow {
     }
     Shortcut {
         sequences: [StandardKey.Find]
-        enabled: root.currentJid !== "" && !editor.opened && !viewer.opened && !switcher.opened
+        enabled: root.currentJid !== "" && root.chatKeys
         onActivated: root.openFind()
     }
+    Shortcut {
+        sequence: "Alt+Z"
+        enabled: root.undoText !== "" && root.chatKeys
+        onActivated: root.call("undoNotice", "restore")
+    }
     Shortcut { sequence: "Ctrl+Q"; onActivated: { if (draftJid !== "") saveDraft(draftJid); Qt.quit() } }
-    Shortcut { sequence: "Alt+Down"; onActivated: chatList.step(1) }
-    Shortcut { sequence: "Alt+Up"; onActivated: chatList.step(-1) }
-    Shortcut { sequence: "Alt+Shift+Down"; onActivated: chatList.stepUnread(1) }
-    Shortcut { sequence: "Alt+Shift+Up"; onActivated: chatList.stepUnread(-1) }
-    Shortcut { sequence: "Ctrl+E"; onActivated: emojiPicker.toggle(false, "") }
+    readonly property bool chatKeys: !settingsOpen && !viewer.opened && !editor.opened && !switcher.opened &&
+        !forwardPicker.opened && !emojiPicker.visible && !reviewSend.opened && !imageDialog.opened && !musicDialog.opened &&
+        !deleteDialog.opened && !deleteChatDialog.opened && !msgMenu.visible && !chatMenu.visible
+    Shortcut {
+        sequence: "F6"
+        enabled: root.chatKeys && root.currentJid !== ""
+        onActivated: {
+            if (msgList.activeFocus) composer.forceActiveFocus(Qt.TabFocusReason)
+            else if (composer.activeFocus && search.visible) search.forceActiveFocus(Qt.TabFocusReason)
+            else if (msgList.count) msgList.focusMessages()
+            else composer.forceActiveFocus(Qt.TabFocusReason)
+        }
+    }
+    Shortcut { sequence: "Alt+Down"; enabled: root.chatKeys; onActivated: chatList.step(1) }
+    Shortcut { sequence: "Alt+Up"; enabled: root.chatKeys; onActivated: chatList.step(-1) }
+    Shortcut { sequence: "Alt+Shift+Down"; enabled: root.chatKeys; onActivated: chatList.stepUnread(1) }
+    Shortcut { sequence: "Alt+Shift+Up"; enabled: root.chatKeys; onActivated: chatList.stepUnread(-1) }
+    Shortcut { sequence: "Ctrl+E"; enabled: root.chatKeys && root.currentJid !== ""; onActivated: emojiPicker.toggle(false, "") }
     Shortcut {
         sequences: [StandardKey.Paste]
-        enabled: root.currentJid !== "" && !editor.opened && !viewer.opened && !switcher.opened && !imageDialog.opened && !forwardPicker.opened && !emojiPicker.visible
+        enabled: root.currentJid !== "" && root.chatKeys
                  && !composer.activeFocus && !search.activeFocus && !findField.activeFocus
         onActivated: root.pasteAttachments()
     }
@@ -837,7 +978,7 @@ ApplicationWindow {
                 return
             }
         }
-        statusText = "Quoted message is not loaded"
+        notify("Quoted message is not loaded")
     }
     function pasteAttachments() {
         if (currentJid === "" || editId !== "") return false
@@ -845,6 +986,41 @@ ApplicationWindow {
         if (pastedFiles === "") return false
         addAttachments(pastedFiles.split("\n"))
         return true
+    }
+    component FileDrop: DropArea {
+        id: area
+        anchors.fill: parent
+        property int files: 0
+        onEntered: (drag) => {
+            files = drag.hasUrls ? drag.urls.length : 0
+            if (!files) drag.accepted = false
+        }
+        onDropped: (drop) => {
+            if (!drop.hasUrls) return
+            var paths = []
+            for (var i = 0; i < drop.urls.length; ++i) paths.push(drop.urls[i].toString())
+            root.call("dropFiles", JSON.stringify(paths))
+            drop.accept(Qt.CopyAction)
+        }
+        Rectangle {
+            anchors.fill: parent; anchors.margins: 12
+            visible: area.containsDrag && area.files > 0
+            radius: 16; color: Qt.rgba(t.raised.r, t.raised.g, t.raised.b, 0.96)
+            border.width: 2; border.color: t.accent
+            Column {
+                anchors.centerIn: parent; width: parent.width - 32; spacing: 8
+                Icon { anchors.horizontalCenter: parent.horizontalCenter; name: "clip"; size: 30; tint: t.accent }
+                Text {
+                    width: parent.width; horizontalAlignment: Text.AlignHCenter; elide: Text.ElideRight
+                    text: "Attach " + area.files + (area.files === 1 ? " file to " : " files to ") + root.currentName
+                    textFormat: Text.PlainText; color: t.text; font.pixelSize: 17; font.weight: Font.DemiBold
+                }
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: "Drop to review before sending"; color: t.text2; font.pixelSize: 13
+                }
+            }
+        }
     }
     function addAttachments(urls) {
         if (!urls || urls.length === 0) return
@@ -902,6 +1078,7 @@ ApplicationWindow {
 
     // ================================================================ layout
     RowLayout {
+        enabled: !root.settingsOpen
         anchors.fill: parent
         spacing: 0
 
@@ -980,6 +1157,7 @@ ApplicationWindow {
                     }
                     TextField {
                         id: search
+                        Accessible.name: placeholderText
                         anchors.left: searchIcon.right
                         anchors.right: clearSearch.left
                         anchors.verticalCenter: parent.verticalCenter
@@ -1021,6 +1199,8 @@ ApplicationWindow {
                     visible: !root.showArchived
                     component SideChip: ClickableButton {
                         id: sc
+                        Accessible.checked: active
+                        Accessible.checkable: true
                         property bool active: false
                         property color dot: "transparent"
                         implicitHeight: 26
@@ -1029,7 +1209,6 @@ ApplicationWindow {
                         focusPolicy: Qt.TabFocus
                         background: Rectangle {
                             radius: 13
-                            border.color: t.accent; border.width: sc.visualFocus ? 2 : 0
                             color: sc.active ? t.accentSoft : (sc.hovered ? t.hover : t.field)
                         }
                         contentItem: Item {
@@ -1079,6 +1258,9 @@ ApplicationWindow {
 
                 ListView {
                     id: chatList
+                    Accessible.name: "Chats"
+                    activeFocusOnTab: true
+                    onActiveFocusChanged: if (activeFocus && currentIndex < 0 && count) browse(1)
                     WheelScroll { flick: chatList }
                     Layout.fillWidth: true
                     Layout.fillHeight: true
@@ -1131,7 +1313,7 @@ ApplicationWindow {
                                 return
                             }
                         }
-                        root.statusText = "No unread chats"
+                        root.notify("No unread chats")
                     }
                     function step(d) {
                         var cur = -1
@@ -1184,6 +1366,10 @@ ApplicationWindow {
 
                     delegate: Item {
                         id: row
+                        Accessible.role: Accessible.ListItem
+                        Accessible.name: name + (protoLabel ? ", " + protoLabel : "") + (unread ? ", " + unread + " unread" : "")
+                        Accessible.selected: current
+                        Accessible.onPressAction: chatList.activate(index)
                         required property int index
                         required property string jid
                         required property string name
@@ -1338,24 +1524,6 @@ ApplicationWindow {
                     }
                 }
 
-                // status line
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: root.statusText !== "" ? 34 : 0
-                    visible: root.statusText !== ""
-                    color: t.panel
-                    Rectangle { width: parent.width; height: 1; color: t.line }
-                    Text {
-                        anchors.fill: parent
-                        anchors.leftMargin: 16
-                        anchors.rightMargin: 16
-                        verticalAlignment: Text.AlignVCenter
-                        text: root.statusText
-                        color: t.text2
-                        font.pixelSize: 12
-                        elide: Text.ElideMiddle
-                    }
-                }
             }
         }
 
@@ -1462,10 +1630,10 @@ ApplicationWindow {
                         }
                         Text {
                             width: parent.width
-                            text: root.currentTyping
+                            text: root.offline ? root.currentProtoLabel : root.currentTyping
                                   ? root.currentSubtitle
                                   : (root.currentSubtitle !== "" ? root.currentProtoLabel + " · " + root.currentSubtitle : root.currentProtoLabel)
-                            color: root.currentTyping ? t.accent : t.text2
+                            color: root.currentTyping && !root.offline ? t.accent : t.text2
                             font.pixelSize: 12
                             elide: Text.ElideRight
                             visible: text !== ""
@@ -1587,6 +1755,7 @@ ApplicationWindow {
                             Icon { id: findIcon; x: 10; anchors.verticalCenter: parent.verticalCenter; name: "search"; size: 16; tint: t.text3 }
                             TextField {
                                 id: findField
+                                Accessible.name: placeholderText
                                 anchors.left: findIcon.right; anchors.leftMargin: 4
                                 anchors.right: findCount.left; anchors.rightMargin: 8
                                 anchors.verticalCenter: parent.verticalCenter
@@ -1630,6 +1799,28 @@ ApplicationWindow {
 
                     ListView {
                         id: msgList
+                        Accessible.name: "Conversation with " + root.currentName
+                        keyNavigationEnabled: false
+                        currentIndex: -1
+                        function focusMessages() {
+                            var i = indexAt(1, contentY + height - bottomMargin - 2)
+                            if (i < 0) i = indexAt(1, contentY + height / 2)
+                            currentIndex = Math.max(0, i)
+                            forceActiveFocus(Qt.TabFocusReason)
+                        }
+                        function moveMessage(direction) {
+                            if (!count) return
+                            follow = false
+                            currentIndex = Math.max(0, Math.min(count - 1, currentIndex + direction))
+                            positionViewAtIndex(currentIndex, ListView.Contain)
+                            if (currentIndex === 0) scrollToEnd()
+                        }
+                        Keys.onUpPressed: moveMessage(1)
+                        Keys.onDownPressed: moveMessage(-1)
+                        Keys.onEscapePressed: composer.forceActiveFocus(Qt.TabFocusReason)
+                        Keys.onReturnPressed: if (currentItem) currentItem.menu()
+                        Keys.onEnterPressed: if (currentItem) currentItem.menu()
+                        Keys.onMenuPressed: if (currentItem) currentItem.menu()
                         WheelScroll { id: msgWheel; flick: msgList; onStarted: msgList.follow = false; onScrolled: msgList.follow = msgList.fromEnd() < 6 }
                         anchors.fill: parent
                         clip: true
@@ -1660,7 +1851,10 @@ ApplicationWindow {
                                 dateTimeout.restart()
                             }
                         }
-                        onContentYChanged: Qt.callLater(updateDay)
+                        onContentYChanged: {
+                            quickActions.targetMessage = null
+                            Qt.callLater(updateDay)
+                        }
                         onFollowChanged: Qt.callLater(updateDay)
                         onCountChanged: Qt.callLater(updateDay)
                         // distance between the viewport bottom and the newest message
@@ -1682,6 +1876,13 @@ ApplicationWindow {
 
                         delegate: Column {
                             id: msg
+                            readonly property real rowTop: y + row.y - msgList.contentY
+                            readonly property real rowHeight: row.height
+                            readonly property bool keyFocus: msgList.activeFocus && ListView.isCurrentItem
+                            Accessible.role: Accessible.ListItem
+                            Accessible.name: who + ", " + messageDay + " " + time + ", " + (deleted ? "Deleted" : plain || kind)
+                            Accessible.focused: keyFocus
+                            Accessible.onPressAction: menu()
                             required property string msgId
                             required property bool fromMe
                             required property string body
@@ -1788,8 +1989,11 @@ ApplicationWindow {
                                 width: parent.width
                                 height: msg.page ? bubble.height + (reactionPill.visible ? 30 : 0) + 4
                                                  : bubble.height + (reactionPill.visible ? 18 : 0)
-                                // hover over the whole row, so the action button beside the bubble stays reachable
                                 HoverHandler { id: bubbleHover }
+                                Rectangle {
+                                    z: 2; anchors.fill: parent; anchors.leftMargin: 3; anchors.rightMargin: 3
+                                    visible: msg.keyFocus; radius: 5; color: "transparent"; border.width: 2; border.color: t.accent
+                                }
 
                                 // page layout: own runs are tinted, rows light up on hover and when jumped to
                                 Rectangle {
@@ -2059,6 +2263,7 @@ ApplicationWindow {
                                                 spacing: 0
                                                 DragSlider {
                                                     id: seek
+                                                    Accessible.name: "Audio position"
                                                     width: 200
                                                     height: 28
                                                     from: 0
@@ -2428,16 +2633,6 @@ ApplicationWindow {
                                         }
                                     }
 
-                                    // hover: quick action button
-                                    IconButton {
-                                        visible: bubbleHover.hovered && !msg.deleted
-                                        anchors.top: parent.top
-                                        x: msg.page ? row.width - msgList.inset - bubble.x - width - 16 : msg.fromMe ? -width - 4 : parent.width + 4
-                                        anchors.topMargin: msg.page ? -1 : 2
-                                        size: 30; iconSize: 16; iconName: "down"
-                                        tip: "Reply, react, …"
-                                        onClicked: msg.menu()
-                                    }
                                 }
 
                                 // reactions
@@ -2461,6 +2656,40 @@ ApplicationWindow {
                         }
                     }
 
+                    // Share one action bar across all delegates, including long histories.
+                    HoverHandler {
+                        id: messageHover
+                        onPointChanged: {
+                            var p = point.position
+                            if (quickActions.visible && quickActions.contains(quickActions.mapFromItem(parent, p))) return
+                            quickActions.targetMessage = msgList.itemAt(p.x, p.y + msgList.contentY)
+                        }
+                        onHoveredChanged: if (!hovered) quickActions.targetMessage = null
+                    }
+                    Rectangle {
+                        id: quickActions
+                        z: 1
+                        property Item targetMessage: null
+                        readonly property var target: msgList.activeFocus ? msgList.currentItem : targetMessage
+                        readonly property real messageTop: target ? target.rowTop : 0
+                        visible: !!target && !target.deleted && !msgList.moving && !msgWheel.anim.running &&
+                            !msgMenu.visible && !emojiPicker.visible && !forwardPicker.opened && !drop.containsDrag &&
+                            messageTop < parent.height && messageTop + target.rowHeight > 0
+                        width: actionRow.width + 6; height: 34; radius: 12
+                        x: target && target.fromMe && !root.pageLayout ? 14 : parent.width - width - msgList.inset - 12
+                        y: messageTop >= height ? Math.min(parent.height - height, messageTop - height + 3) :
+                            Math.max(0, Math.min(parent.height - height, messageTop + (target ? target.rowHeight : 0) - 3))
+                        color: t.raised; border.color: t.line
+                        Row {
+                            id: actionRow
+                            anchors.centerIn: parent
+                            IconButton { iconName: "reply"; tip: "Reply"; size: 30; iconSize: 16; onClicked: root.replyTo(quickActions.target) }
+                            IconButton { iconName: "smile"; tip: "React"; size: 30; iconSize: 16; onClicked: emojiPicker.toggle(true, quickActions.target.msgId) }
+                            IconButton { iconName: "forward"; tip: "Forward"; size: 30; iconSize: 16; onClicked: forwardPicker.openFor(quickActions.target.msgId) }
+                            IconButton { iconName: "more"; tip: "More actions (Enter)"; size: 30; iconSize: 16; onClicked: quickActions.target.menu() }
+                        }
+                    }
+
                     Rectangle {
                         id: stickyDate
                         anchors.horizontalCenter: parent.horizontalCenter
@@ -2468,7 +2697,7 @@ ApplicationWindow {
                         width: pinnedLabel.implicitWidth + 24; height: 28; radius: 14
                         visible: opacity > 0
                         opacity: msgList.pinnedDay !== "" && dateTimeout.running ? 1 : 0
-                        Behavior on opacity { NumberAnimation { duration: 130 } }
+                        Behavior on opacity { enabled: !root.reducedMotion; NumberAnimation { duration: 130 } }
                         Timer { id: dateTimeout; interval: 1300 }
                         color: t.raised; border.color: t.line
                         Text {
@@ -2488,7 +2717,7 @@ ApplicationWindow {
                         width: 42; height: 42
                         opacity: msgList.atBottom ? 0 : 1
                         visible: opacity > 0
-                        Behavior on opacity { NumberAnimation { duration: 150 } }
+                        Behavior on opacity { enabled: !root.reducedMotion; NumberAnimation { duration: 150 } }
                         hoverEnabled: true
                         background: Rectangle {
                             radius: 21
@@ -2507,27 +2736,7 @@ ApplicationWindow {
                         onClicked: msgList.scrollToEnd()
                     }
 
-                    // drag & drop
-                    DropArea {
-                        id: drop
-                        anchors.fill: parent
-                        onDropped: (d) => { if (d.hasUrls) root.addAttachments(d.urls) }
-                        Rectangle {
-                            anchors.fill: parent
-                            anchors.margins: 16
-                            visible: drop.containsDrag
-                            radius: 18
-                            color: Qt.rgba(t.accent.r, t.accent.g, t.accent.b, 0.10)
-                            border.width: 2
-                            border.color: t.accent
-                            Column {
-                                anchors.centerIn: parent
-                                spacing: 10
-                                Icon { anchors.horizontalCenter: parent.horizontalCenter; name: "clip"; size: 34; tint: t.accent }
-                                Text { text: "Drop files to send"; color: t.accent; font.pixelSize: 18; font.weight: Font.DemiBold }
-                            }
-                        }
-                    }
+                    FileDrop { id: drop; z: 2 }
                 }
 
                 ListView {
@@ -2909,6 +3118,7 @@ ApplicationWindow {
                                     anchors.bottom: parent.bottom
                                     TextArea {
                                         id: composer
+                                        Accessible.name: placeholderText
                                         placeholderText: root.offline ? "Offline · Write a draft…"
                                                          : root.attachments.length > 0 ? "Add a caption…" : "Message"
                                         placeholderTextColor: t.text3
@@ -3202,6 +3412,9 @@ ApplicationWindow {
 
                             ClickableButton {
                                 id: sendBtn
+                                ToolTip.visible: hovered || visualFocus
+                                ToolTip.text: Accessible.name + " (Enter)"
+                                ToolTip.delay: 500
                                 Layout.alignment: Qt.AlignBottom
                                 Layout.preferredWidth: 46
                                 Layout.preferredHeight: 46
@@ -3213,7 +3426,7 @@ ApplicationWindow {
                                 background: Rectangle {
                                     radius: 23
                                     color: !sendBtn.enabled ? t.field : (sendBtn.hovered ? Qt.lighter(t.accent, 1.1) : t.accent)
-                                    Behavior on color { ColorAnimation { duration: 120 } }
+                                    Behavior on color { enabled: !root.reducedMotion; ColorAnimation { duration: 120 } }
                                 }
                                 contentItem: Item {
                                     Icon {
@@ -3312,7 +3525,7 @@ ApplicationWindow {
                             text: root.infoSub
                             color: t.text2; font.pixelSize: 14
                             visible: text !== ""
-                            TapHandler { onTapped: { root.call("copy", root.infoSub); root.statusText = "Copied " + root.infoSub } }
+                            TapHandler { onTapped: { root.call("copy", root.infoSub); root.notify("Copied " + root.infoSub) } }
                             HandCursor {}
                         }
                     }
@@ -3599,7 +3812,7 @@ ApplicationWindow {
                                     anchors.right: parent.right
                                     anchors.verticalCenter: parent.verticalCenter
                                     iconName: "copy"; size: 32; iconSize: 16; tip: "Copy link"
-                                    onClicked: { root.call("copy", linkRow.url); root.statusText = "Link copied" }
+                                    onClicked: { root.call("copy", linkRow.url); root.notify("Link copied") }
                                 }
                             }
                         }
@@ -3866,7 +4079,7 @@ ApplicationWindow {
                     smooth: true
                     mipmap: true
                     scale: viewer.zoom
-                    Behavior on scale { NumberAnimation { duration: 90 } }
+                    Behavior on scale { enabled: !root.reducedMotion; NumberAnimation { duration: 90 } }
                 }
                 HoverHandler {
                     enabled: viewer.kind === "video" || panImage.enabled
@@ -3975,6 +4188,10 @@ ApplicationWindow {
             // ---- previous / next
             component NavButton: ClickableButton {
                 id: nb
+                Accessible.name: iconName === "left" ? "Previous media" : "Next media"
+                ToolTip.visible: hovered || visualFocus
+                ToolTip.text: Accessible.name
+                ToolTip.delay: 500
                 property string iconName
                 width: 44; height: 44
                 anchors.verticalCenter: parent.verticalCenter
@@ -4003,6 +4220,7 @@ ApplicationWindow {
                     Text { text: root.clock(vplayer.position); color: "white"; font.pixelSize: 12; font.features: { "tnum": 1 } }
                     DragSlider {
                         id: seek
+                        Accessible.name: "Video position"
                         Layout.fillWidth: true
                         from: 0; to: Math.max(1, vplayer.duration)
                         value: pressed ? value : vplayer.position
@@ -4045,7 +4263,11 @@ ApplicationWindow {
     ThemedMenu {
         id: msgMenu
         property var m: null
-        function openFor(m) { msgMenu.m = m; popup() }
+        function openFor(m) {
+            msgMenu.m = m
+            if (msgList.activeFocus) popup(msgList, quickActions.x, quickActions.y + quickActions.height)
+            else popup()
+        }
         readonly property bool hasMedia: m !== null && m.kind !== "" && !m.deleted
         readonly property bool own: m !== null && m.fromMe && !m.deleted
 
@@ -4060,16 +4282,18 @@ ApplicationWindow {
                     model: ["👍", "❤️", "😂", "😮", "😢", "🙏"]
                     delegate: ClickableButton {
                         required property string modelData
+                        Accessible.name: "React with " + modelData
                         width: 32; height: 40
                         hoverEnabled: true
                         background: Rectangle { radius: 10; color: parent.hovered ? t.raisedHover : "transparent" }
                         contentItem: Text { text: modelData; font.pixelSize: 22; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
-                        scale: hovered ? 1.15 : 1
-                        Behavior on scale { NumberAnimation { duration: 90 } }
+                        scale: hovered && !root.reducedMotion ? 1.15 : 1
+                        Behavior on scale { enabled: !root.reducedMotion; NumberAnimation { duration: 90 } }
                         onClicked: { root.call("react", msgMenu.m.msgId, modelData); msgMenu.close() }
                     }
                 }
                 ClickableButton {
+                    Accessible.name: "More reactions"
                     width: 32; height: 40
                     hoverEnabled: true
                     background: Rectangle { radius: 10; color: parent.hovered ? t.raisedHover : "transparent" }
@@ -4099,7 +4323,7 @@ ApplicationWindow {
         MenuEntry {
             text: "Copy text"; iconName: "copy"
             visible: msgMenu.m !== null && msgMenu.m.plain !== ""
-            onTriggered: root.call("copy", msgMenu.m.plain)
+            onTriggered: { root.call("copy", msgMenu.m.plain); root.notify("Message copied") }
         }
         MenuEntry {
             text: "Edit"; iconName: "edit"
@@ -4368,7 +4592,7 @@ ApplicationWindow {
                 Layout.preferredHeight: 60
                 Layout.leftMargin: 10
                 Layout.rightMargin: 16
-                IconButton { iconName: "x"; onClicked: imageDialog.close() }
+                IconButton { iconName: "x"; tip: "Close (Esc)"; onClicked: imageDialog.close() }
                 Text { Layout.fillWidth: true; text: "Generate image"; color: t.text; font.pixelSize: 16; font.weight: Font.DemiBold }
             }
 
@@ -4686,7 +4910,7 @@ ApplicationWindow {
                 Layout.leftMargin: 10
                 Layout.rightMargin: 14
                 spacing: 6
-                IconButton { iconName: "x"; onClicked: musicDialog.close() }
+                IconButton { iconName: "x"; tip: "Close (Esc)"; onClicked: musicDialog.close() }
                 Text { Layout.fillWidth: true; text: "MusicDiary badge"; color: t.text; font.pixelSize: 16; font.weight: Font.DemiBold }
                 Chip {
                     text: musicDialog.user !== "" ? "@" + musicDialog.user : "Set profile"
@@ -4699,7 +4923,7 @@ ApplicationWindow {
                             mdProfileField.selectAll()
                         }
                     }
-                    ToolTip.visible: hovered
+                    ToolTip.visible: hovered || visualFocus
                     ToolTip.text: musicDialog.user !== "" ? musicDialog.baseUrl + "/u/" + musicDialog.user : "Set musicdiary username or profile URL"
                     ToolTip.delay: 500
                 }
@@ -4816,7 +5040,7 @@ ApplicationWindow {
                             cache: false
                             visible: musicDialog.localUrl !== "" && musicDialog.error === ""
                             opacity: musicDialog.loading ? 0.45 : 1
-                            Behavior on opacity { NumberAnimation { duration: 120 } }
+                            Behavior on opacity { enabled: !root.reducedMotion; NumberAnimation { duration: 120 } }
                         }
 
                         Text {
@@ -4857,7 +5081,7 @@ ApplicationWindow {
                             iconName: "copy"; tip: "Copy badge URL"
                             onClicked: {
                                 root.call("copy", musicDialog.badgeUrl)
-                                root.statusText = "Badge URL copied"
+                                root.notify("Badge URL copied")
                             }
                         }
                     }
@@ -5023,12 +5247,13 @@ ApplicationWindow {
                             model: musicDialog.accents
                             ClickableButton {
                                 id: mdSwatch
+                                Accessible.name: ToolTip.text
                                 required property var modelData
                                 readonly property bool selected: musicDialog.accent === modelData.id
                                 implicitWidth: 24; implicitHeight: 24
                                 hoverEnabled: true
-                                focusPolicy: Qt.NoFocus
-                                ToolTip.visible: hovered
+                                focusPolicy: Qt.TabFocus
+                                ToolTip.visible: hovered || visualFocus
                                 ToolTip.text: modelData.label
                                 ToolTip.delay: 400
                                 background: Rectangle {
@@ -5184,6 +5409,7 @@ ApplicationWindow {
                 Icon { id: swIcon; x: 18; anchors.verticalCenter: parent.verticalCenter; name: "search"; size: 18; tint: t.text3 }
                 TextField {
                     id: swField
+                    Accessible.name: placeholderText
                     anchors.left: swIcon.right; anchors.leftMargin: 6
                     anchors.right: parent.right; anchors.rightMargin: 14
                     anchors.verticalCenter: parent.verticalCenter
@@ -5552,14 +5778,15 @@ ApplicationWindow {
 
         component EdTool: ClickableButton {
             id: tb
+            Accessible.name: tip
             property string iconName: ""
             property bool active: false
             property string tip: ""
             implicitWidth: 40; implicitHeight: 40
             hoverEnabled: true
-            focusPolicy: Qt.NoFocus
+            focusPolicy: Qt.TabFocus
             opacity: enabled ? 1 : 0.35
-            ToolTip.visible: tip !== "" && hovered
+            ToolTip.visible: tip !== "" && (hovered || visualFocus)
             ToolTip.text: tip
             ToolTip.delay: 500
             background: Rectangle {
@@ -5625,11 +5852,12 @@ ApplicationWindow {
                         model: editor.swatches
                         ClickableButton {
                             id: sw
+                            Accessible.name: "Drawing color " + modelData
                             required property string modelData
                             readonly property bool active: Qt.colorEqual(editor.color, modelData)
                             implicitWidth: 28; implicitHeight: 28
                             hoverEnabled: true
-                            focusPolicy: Qt.NoFocus
+                            focusPolicy: Qt.TabFocus
                             anchors.verticalCenter: parent.verticalCenter
                             onClicked: editor.setColor(modelData)
                             background: Rectangle {
@@ -5652,10 +5880,11 @@ ApplicationWindow {
                         model: 3
                         ClickableButton {
                             id: sz
+                            Accessible.name: ["Small", "Medium", "Large"][index] + " stroke"
                             required property int index
                             implicitWidth: 30; implicitHeight: 30
                             hoverEnabled: true
-                            focusPolicy: Qt.NoFocus
+                            focusPolicy: Qt.TabFocus
                             anchors.verticalCenter: parent.verticalCenter
                             onClicked: editor.setSize(index)
                             background: Rectangle {
@@ -5680,7 +5909,7 @@ ApplicationWindow {
                         anchors.verticalCenter: parent.verticalCenter
                         implicitHeight: 30; implicitWidth: crText.implicitWidth + 28
                         hoverEnabled: true
-                        focusPolicy: Qt.NoFocus
+                        focusPolicy: Qt.TabFocus
                         enabled: editor.ed.crop !== null
                         opacity: enabled ? 1 : 0.4
                         background: Rectangle { radius: 15; color: cropReset.hovered ? editor.chromeHover : editor.chrome }
@@ -5692,7 +5921,7 @@ ApplicationWindow {
                         anchors.verticalCenter: parent.verticalCenter
                         implicitHeight: 30; implicitWidth: cdText.implicitWidth + 28
                         hoverEnabled: true
-                        focusPolicy: Qt.NoFocus
+                        focusPolicy: Qt.TabFocus
                         background: Rectangle { radius: 15; color: cropDone.hovered ? Qt.lighter(t.accent, 1.1) : t.accent }
                         contentItem: Text { id: cdText; text: "Done"; color: "white"; font.pixelSize: 13; font.weight: Font.DemiBold; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                         onClicked: editor.setTool("crop")
@@ -6106,10 +6335,11 @@ ApplicationWindow {
                         }
                         ClickableButton {
                             id: addMore
+                            Accessible.name: ToolTip.text
                             width: 58; height: 58
                             hoverEnabled: true
-                            focusPolicy: Qt.NoFocus
-                            ToolTip.visible: hovered
+                            focusPolicy: Qt.TabFocus
+                            ToolTip.visible: hovered || visualFocus
                             ToolTip.text: "Add files (or drop / paste them)"
                             ToolTip.delay: 500
                             background: Rectangle { radius: 10; color: "transparent"; border.width: 1.5; border.color: addMore.hovered ? editor.ink : editor.ink2 }
@@ -6132,6 +6362,7 @@ ApplicationWindow {
                         border.color: t.accent
                         TextField {
                             id: caption
+                            Accessible.name: placeholderText
                             anchors.fill: parent
                             anchors.leftMargin: 18; anchors.rightMargin: 18
                             placeholderText: "Add a caption…"
@@ -6158,12 +6389,13 @@ ApplicationWindow {
                     }
                     ClickableButton {
                         id: edSend
+                        Accessible.name: ToolTip.text
                         Layout.preferredWidth: 46; Layout.preferredHeight: 46
                         hoverEnabled: true
-                        focusPolicy: Qt.NoFocus
+                        focusPolicy: Qt.TabFocus
                         enabled: root.attachments.length > 0
                         opacity: enabled ? 1 : 0.5
-                        ToolTip.visible: hovered
+                        ToolTip.visible: hovered || visualFocus
                         ToolTip.text: root.attachments.length > 1 ? "Send " + root.attachments.length + " files" : "Send"
                         ToolTip.delay: 500
                         background: Rectangle { radius: 23; color: edSend.hovered ? Qt.lighter(t.accent, 1.1) : t.accent }
@@ -6173,27 +6405,7 @@ ApplicationWindow {
                 }
             }
 
-            DropArea {
-                id: edDrop
-                anchors.fill: parent
-                onEntered: (d) => { if (!d.hasUrls) d.accepted = false }
-                onDropped: (d) => { if (d.hasUrls) root.addAttachments(d.urls) }
-                Rectangle {
-                    anchors.fill: parent
-                    anchors.margins: 16
-                    visible: edDrop.containsDrag
-                    radius: 18
-                    color: Qt.rgba(t.accent.r, t.accent.g, t.accent.b, 0.14)
-                    border.width: 2
-                    border.color: t.accent
-                    Column {
-                        anchors.centerIn: parent
-                        spacing: 10
-                        Icon { anchors.horizontalCenter: parent.horizontalCenter; name: "clip"; size: 34; tint: t.accent }
-                        Text { text: "Drop files to add"; color: t.accent; font.pixelSize: 18; font.weight: Font.DemiBold }
-                    }
-                }
-            }
+            FileDrop {}
         }
     }
 
@@ -6233,7 +6445,7 @@ ApplicationWindow {
                         size: 18
                         tint: genCard.failed ? t.danger : t.accent
                         SequentialAnimation on opacity {
-                            running: genCard.visible && !genCard.failed
+                            running: !root.reducedMotion && genCard.visible && !genCard.failed
                             loops: Animation.Infinite
                             NumberAnimation { to: 0.35; duration: 700; easing.type: Easing.InOutSine }
                             NumberAnimation { to: 1; duration: 700; easing.type: Easing.InOutSine }
@@ -6284,12 +6496,13 @@ ApplicationWindow {
                 clip: true
                 Rectangle {
                     id: genBar
-                    width: parent.width * 0.35
+                    width: root.reducedMotion ? parent.width : parent.width * 0.35
                     height: parent.height
                     radius: 2
                     color: t.accent
                     NumberAnimation on x {
-                        running: genCard.visible && !genCard.failed
+                        running: !root.reducedMotion && genCard.visible && !genCard.failed
+                        onStopped: genBar.x = 0
                         from: -genBar.width; to: genBar.parent.width
                         duration: 1400
                         loops: Animation.Infinite
@@ -6340,6 +6553,7 @@ ApplicationWindow {
         function openFor(id) {
             msgId = id; picked = ({}); pickedCount = 0
             pickSearch.text = ""
+            pickList.currentIndex = 0
             root.call("pickSearch", "")
             open()
             pickSearch.forceActiveFocus()
@@ -6367,7 +6581,7 @@ ApplicationWindow {
                 Layout.preferredHeight: 60
                 Layout.leftMargin: 10
                 Layout.rightMargin: 16
-                IconButton { iconName: "x"; onClicked: forwardPicker.close() }
+                IconButton { iconName: "x"; tip: "Close (Esc)"; onClicked: forwardPicker.close() }
                 Text { Layout.fillWidth: true; text: "Forward message to"; color: t.text; font.pixelSize: 16; font.weight: Font.DemiBold }
             }
             Rectangle {
@@ -6380,6 +6594,7 @@ ApplicationWindow {
                 Icon { id: psIcon; x: 12; anchors.verticalCenter: parent.verticalCenter; name: "search"; size: 16; tint: t.text3 }
                 TextField {
                     id: pickSearch
+                    Accessible.name: placeholderText
                     anchors.left: psIcon.right
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
@@ -6388,9 +6603,11 @@ ApplicationWindow {
                     placeholderTextColor: t.text3
                     color: t.text
                     background: null
-                    onTextChanged: root.call("pickSearch", text)
+                    onTextChanged: { root.call("pickSearch", text); pickList.currentIndex = 0 }
+                    Keys.onDownPressed: pickList.incrementCurrentIndex()
+                    Keys.onUpPressed: pickList.decrementCurrentIndex()
                     Keys.onEscapePressed: forwardPicker.close()
-                    Keys.onReturnPressed: if (pickList.count > 0) forwardPicker.toggle(pickModel.data(pickModel.index(0, 0), 257))
+                    Keys.onReturnPressed: if (pickList.currentItem) forwardPicker.toggle(pickList.currentItem.jid)
                 }
             }
             ListView {
@@ -6405,6 +6622,10 @@ ApplicationWindow {
                 ScrollBar.vertical: DragScrollBar {}
                 delegate: Item {
                     id: pk
+                    Accessible.role: Accessible.CheckBox
+                    Accessible.name: name
+                    Accessible.checked: on
+                    Accessible.onPressAction: forwardPicker.toggle(jid)
                     required property string jid
                     required property string name
                     required property string sub
@@ -6414,7 +6635,12 @@ ApplicationWindow {
                     readonly property bool on: forwardPicker.picked[jid] === true
                     width: ListView.view.width
                     height: 58
-                    Rectangle { anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8; radius: 10; color: pk.on ? t.accentSoft : (pkMa.containsMouse ? t.raisedHover : "transparent") }
+                    Rectangle {
+                        anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8; radius: 10
+                        color: pk.on ? t.accentSoft : (pkMa.containsMouse ? t.raisedHover : "transparent")
+                        border.width: pickSearch.activeFocus && pk.ListView.isCurrentItem ? 2 : 0
+                        border.color: t.accent
+                    }
                     Rectangle {
                         id: box
                         x: 22; anchors.verticalCenter: parent.verticalCenter
@@ -6454,6 +6680,7 @@ ApplicationWindow {
                 }
                 ClickableButton {
                     id: fwdSend
+                    Accessible.name: "Forward to " + forwardPicker.pickedCount + " selected chats"
                     anchors.right: parent.right; anchors.rightMargin: 16
                     anchors.verticalCenter: parent.verticalCenter
                     enabled: forwardPicker.pickedCount > 0
@@ -6518,6 +6745,7 @@ ApplicationWindow {
                 Icon { id: esIcon; x: 12; anchors.verticalCenter: parent.verticalCenter; name: "search"; size: 16; tint: t.text3 }
                 TextField {
                     id: emojiSearch
+                    Accessible.name: placeholderText
                     anchors.left: esIcon.right
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
@@ -6541,9 +6769,10 @@ ApplicationWindow {
                     model: root.emojiGroups
                     delegate: ClickableButton {
                         required property string modelData
+                        Accessible.name: modelData
                         width: 36; height: 34
                         hoverEnabled: true
-                        ToolTip.visible: hovered
+                        ToolTip.visible: hovered || visualFocus
                         ToolTip.text: modelData
                         ToolTip.delay: 500
                         background: Rectangle {
@@ -6583,6 +6812,7 @@ ApplicationWindow {
                 delegate: ClickableButton {
                     required property string e
                     required property string name
+                    Accessible.name: name
                     width: grid.cellWidth
                     height: grid.cellHeight
                     hoverEnabled: true
@@ -6668,17 +6898,17 @@ ApplicationWindow {
             checkable: true
             implicitWidth: 42; implicitHeight: 24
             hoverEnabled: true
-            focusPolicy: Qt.NoFocus
+            focusPolicy: Qt.TabFocus
             background: Rectangle {
                 radius: 12
                 color: st.checked ? t.accent : (st.hovered ? t.selected : t.line)
-                Behavior on color { ColorAnimation { duration: 120 } }
+                Behavior on color { enabled: !root.reducedMotion; ColorAnimation { duration: 120 } }
                 Rectangle {
                     width: 18; height: 18; radius: 9
                     y: 3
                     x: st.checked ? parent.width - width - 3 : 3
                     color: st.checked ? t.accentFg : (t.dark ? "#eaecef" : "#ffffff")
-                    Behavior on x { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+                    Behavior on x { enabled: !root.reducedMotion; NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
                 }
             }
             contentItem: Item {}
@@ -6750,6 +6980,7 @@ ApplicationWindow {
                         }
                     }
                     SettingToggle {
+                        Accessible.name: "Enable " + (pCard.plugin.name || pCard.plugin.id)
                         checked: pCard.plugin.enabled === true
                         onToggled: root.call("pluginToggle", pCard.plugin.id, checked ? "1" : "0")
                     }
@@ -6867,6 +7098,7 @@ ApplicationWindow {
                         spacing: 6
                         IconButton {
                             iconName: "back"
+                            id: settingsBack
                             tip: "Back to chats (Esc)"
                             onClicked: root.settingsOpen = false
                         }
@@ -6894,6 +7126,8 @@ ApplicationWindow {
                             ]
                             delegate: ClickableButton {
                                 id: navItem
+                                Accessible.name: modelData.label
+                                Accessible.selected: active
                                 required property var modelData
                                 width: parent.width
                                 height: 42
@@ -6964,6 +7198,21 @@ ApplicationWindow {
             // ---- right settings content pane
             Flickable {
                 id: settingsFlick
+                Connections {
+                    target: root
+                    enabled: root.settingsOpen
+                    function onActiveFocusItemChanged() {
+                        var item = root.activeFocusItem
+                        for (var p = item; p; p = p.parent) {
+                            if (p !== settingsBody) continue
+                            var y = item.mapToItem(settingsFlick, 0, 0).y
+                            if (y < 12) settingsFlick.contentY = Math.max(0, settingsFlick.contentY + y - 12)
+                            else if (y + item.height + 12 > settingsFlick.height)
+                                settingsFlick.contentY += y + item.height + 12 - settingsFlick.height
+                            break
+                        }
+                    }
+                }
                 WheelScroll { flick: settingsFlick }
                 Layout.fillWidth: true
                 Layout.fillHeight: true
@@ -7008,6 +7257,19 @@ ApplicationWindow {
                                 ]
                                 delegate: Rectangle {
                                     id: layCard
+                                    activeFocusOnTab: true
+                                    Accessible.role: Accessible.RadioButton
+                                    Accessible.name: modelData.title
+                                    Accessible.checked: modelData.active
+                                    Accessible.onPressAction: choose()
+                                    function choose() { root.call("layout", modelData.id) }
+                                    Keys.onSpacePressed: choose()
+                                    Keys.onReturnPressed: choose()
+                                    Rectangle {
+                                        anchors.fill: parent; anchors.margins: -3; radius: 14
+                                        visible: layCard.activeFocus; color: "transparent"
+                                        border.width: 2; border.color: t.accent
+                                    }
                                     required property var modelData
                                     Layout.fillWidth: true
                                     implicitHeight: layInner.implicitHeight + 28
@@ -7051,7 +7313,7 @@ ApplicationWindow {
                                         }
                                     }
                                     HandCursor {}
-                                    TapHandler { onTapped: root.call("layout", layCard.modelData.id) }
+                                    TapHandler { onTapped: layCard.choose() }
                                 }
                             }
                         }
@@ -7138,6 +7400,27 @@ ApplicationWindow {
                             }
                         }
 
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: motionRow.implicitHeight + 28
+                            radius: 12; color: t.panel; border.width: 1; border.color: t.line
+                            RowLayout {
+                                id: motionRow
+                                anchors.fill: parent; anchors.margins: 14; spacing: 12
+                                Column {
+                                    Layout.fillWidth: true; spacing: 2
+                                    Text { text: "Reduce motion"; color: t.text; font.weight: Font.DemiBold }
+                                    Text { width: parent.width; text: "Skip animated scrolling, fades and pulsing effects."; color: t.text2; font.pixelSize: 12; wrapMode: Text.Wrap }
+                                }
+                                SettingToggle {
+                                    id: motionToggle
+                                    Accessible.name: "Reduce motion"
+                                    checked: root.reducedMotion
+                                    onToggled: root.call("reducedMotion", checked ? "1" : "0")
+                                }
+                            }
+                        }
+
                         // Notifications section
                         Text { text: "NOTIFICATIONS"; color: t.text3; font.pixelSize: 11; font.weight: Font.Bold; font.letterSpacing: 0.8; Layout.topMargin: 6 }
                         Rectangle {
@@ -7153,6 +7436,7 @@ ApplicationWindow {
                                     Text { width: parent.width; text: "Silence desktop alerts and message sounds across all accounts."; color: t.text2; font.pixelSize: 12; wrapMode: Text.WordWrap }
                                 }
                                 SettingToggle {
+                                    Accessible.name: "Mute all notifications"
                                     checked: root.muteAll
                                     onToggled: root.call("muteAll", checked ? "1" : "0")
                                 }
@@ -7172,6 +7456,9 @@ ApplicationWindow {
                                     model: [
                                         { k: "Ctrl + K", desc: "Quick switcher across all chats & contacts" },
                                         { k: "Ctrl + L", desc: "Focus sidebar search" },
+                                        { k: "Alt + Z", desc: "Undo the action in the notice" },
+                                        { k: "F6", desc: "Cycle search, messages and composer" },
+                                        { k: "↑ ↓ / Enter", desc: "Select a message / open actions" },
                                         { k: "Ctrl + F", desc: "Search messages in current chat" },
                                         { k: "Ctrl + ,", desc: "Open or close Settings" },
                                         { k: "Ctrl + E", desc: "Toggle emoji picker" },
@@ -7258,8 +7545,8 @@ ApplicationWindow {
                                                     Text {
                                                         id: stPillTxt
                                                         anchors.centerIn: parent
-                                                        text: sAccCard.modelData.connected ? "Connected" : (sAccCard.modelData.loggedIn ? "Connecting" : "Not linked")
-                                                        color: sAccCard.modelData.connected ? "#25d366" : (sAccCard.modelData.loggedIn ? "#f59e0b" : t.text3)
+                                                        text: root.connectionState(sAccCard.modelData)
+                                                        color: sAccCard.modelData.connected ? (t.dark ? "#62df95" : "#12663a") : (sAccCard.modelData.loggedIn ? (t.dark ? "#ffbd57" : "#804500") : t.text3)
                                                         font.pixelSize: 10; font.weight: Font.Bold
                                                     }
                                                 }
@@ -7323,6 +7610,7 @@ ApplicationWindow {
                                                     color: t.field; border.width: xmppJidField.activeFocus ? 1.5 : 1; border.color: xmppJidField.activeFocus ? t.accent : t.line
                                                     TextField {
                                                         id: xmppJidField
+                                                        Accessible.name: placeholderText
                                                         anchors.fill: parent; leftPadding: 10; rightPadding: 10
                                                         text: root.xmppLoginJid
                                                         placeholderText: "you@example.org"
@@ -7339,6 +7627,7 @@ ApplicationWindow {
                                                     color: t.field; border.width: xmppPassField.activeFocus ? 1.5 : 1; border.color: xmppPassField.activeFocus ? t.accent : t.line
                                                     TextField {
                                                         id: xmppPassField
+                                                        Accessible.name: placeholderText
                                                         anchors.fill: parent; leftPadding: 10; rightPadding: 10
                                                         echoMode: TextInput.Password
                                                         placeholderText: "Password"
@@ -7440,6 +7729,7 @@ ApplicationWindow {
                             }
                             ClickableButton {
                                 id: openPDirBtn
+                                Accessible.name: "Open plugins folder"
                                 implicitHeight: 34; implicitWidth: openPDirRow.implicitWidth + 22
                                 hoverEnabled: true
                                 background: Rectangle { radius: 17; color: openPDirBtn.hovered ? t.hover : t.panel; border.width: 1; border.color: t.line }
@@ -7454,6 +7744,7 @@ ApplicationWindow {
                             }
                             ClickableButton {
                                 id: reloadPlugBtn
+                                Accessible.name: "Reload plugins"
                                 implicitHeight: 34; implicitWidth: reloadPlugRow.implicitWidth + 22
                                 hoverEnabled: true
                                 background: Rectangle { radius: 17; color: reloadPlugBtn.hovered ? t.hover : t.panel; border.width: 1; border.color: t.line }
