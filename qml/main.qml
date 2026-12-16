@@ -548,7 +548,28 @@ ApplicationWindow {
         }
     }
 
-    component IconButton: AbstractButton {
+    // Passive handlers leave clicks, keyboard focus and scrolling to the controls.
+    component HandCursor: HoverHandler {
+        enabled: parent.enabled
+        cursorShape: Qt.PointingHandCursor
+    }
+    component ClickableButton: AbstractButton { HandCursor {} }
+    component ActionButton: Button { HandCursor {} }
+    component ActionCheckBox: CheckBox { HandCursor {} }
+    component DragSlider: Slider {
+        HoverHandler {
+            enabled: parent.enabled
+            cursorShape: parent.pressed ? Qt.ClosedHandCursor : Qt.PointingHandCursor
+        }
+    }
+    component DragScrollBar: ScrollBar {
+        HoverHandler {
+            enabled: parent.enabled && parent.interactive && parent.size < 1
+            cursorShape: parent.pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+        }
+    }
+
+    component IconButton: ClickableButton {
         id: ib
         property string iconName: ""
         property int size: 38
@@ -609,7 +630,7 @@ ApplicationWindow {
         }
     }
 
-    component Chip: AbstractButton {
+    component Chip: ClickableButton {
         id: chip
         property bool active: false
         implicitHeight: 30
@@ -633,6 +654,7 @@ ApplicationWindow {
 
     component MenuEntry: MenuItem {
         id: me
+        HandCursor {}
         property string iconName: ""
         property bool destructive: false
         implicitHeight: visible ? 38 : 0
@@ -997,7 +1019,7 @@ ApplicationWindow {
                     Layout.bottomMargin: 6
                     spacing: 4
                     visible: !root.showArchived
-                    component SideChip: AbstractButton {
+                    component SideChip: ClickableButton {
                         id: sc
                         property bool active: false
                         property color dot: "transparent"
@@ -1064,7 +1086,7 @@ ApplicationWindow {
                     clip: true
                     model: chatModel
                     boundsBehavior: Flickable.StopAtBounds
-                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                    ScrollBar.vertical: DragScrollBar { policy: ScrollBar.AsNeeded }
                     keyNavigationEnabled: false
 
                     currentIndex: -1
@@ -1146,7 +1168,7 @@ ApplicationWindow {
                             color: t.text2
                             font.pixelSize: 14
                         }
-                        Button {
+                        ActionButton {
                             anchors.horizontalCenter: parent.horizontalCenter
                             visible: root.filtered || search.text !== "" || root.showArchived
                             text: root.filtered ? "Clear filters" : search.text !== "" ? "Clear search" : "Back to chats"
@@ -1301,6 +1323,7 @@ ApplicationWindow {
                         }
                         MouseArea {
                             id: ma
+                            cursorShape: Qt.PointingHandCursor
                             anchors.fill: parent
                             hoverEnabled: true
                             acceptedButtons: Qt.LeftButton | Qt.RightButton
@@ -1366,7 +1389,7 @@ ApplicationWindow {
                 Row {
                     anchors.horizontalCenter: parent.horizontalCenter
                     spacing: 10
-                    AbstractButton {
+                    ClickableButton {
                         id: emptyAccBtn
                         implicitHeight: 34; implicitWidth: emptyAccTxt.implicitWidth + 28
                         hoverEnabled: true
@@ -1374,7 +1397,7 @@ ApplicationWindow {
                         contentItem: Text { id: emptyAccTxt; text: "Accounts"; color: t.accentFg; font.pixelSize: 13; font.weight: Font.DemiBold; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                         onClicked: root.openSettings("accounts")
                     }
-                    AbstractButton {
+                    ClickableButton {
                         id: emptyPlugBtn
                         implicitHeight: 34; implicitWidth: emptyPlugTxt.implicitWidth + 28
                         hoverEnabled: true
@@ -1489,7 +1512,7 @@ ApplicationWindow {
                                 Text { text: root.currentExpireTimer; color: t.accent; font.pixelSize: 11; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
                             }
                             TapHandler { onTapped: { timerMenu.jid = root.currentJid; timerMenu.popup() } }
-                            HoverHandler { cursorShape: Qt.PointingHandCursor }
+                            HandCursor {}
                         }
                         Item { width: 6; height: 1; visible: root.currentHasExpireTimer && root.currentExpireTimer !== "" }
                         Icon { visible: root.currentMuted; name: "mute"; size: 16; tint: t.text3; anchors.verticalCenter: parent.verticalCenter }
@@ -1540,7 +1563,7 @@ ApplicationWindow {
                             ToolTip.text: text
                             HoverHandler { id: noticeHover }
                         }
-                        Button { flat: true; text: "Accounts"; visible: root.offline; onClicked: root.openSettings("accounts") }
+                        ActionButton { flat: true; text: "Accounts"; visible: root.offline; onClicked: root.openSettings("accounts") }
                     }
                 }
 
@@ -1614,7 +1637,7 @@ ApplicationWindow {
                         verticalLayoutDirection: ListView.BottomToTop
                         spacing: root.pageLayout ? 0 : 2   // page rows touch, so own runs are one band
                         boundsBehavior: Flickable.StopAtBounds
-                        ScrollBar.vertical: ScrollBar {
+                        ScrollBar.vertical: DragScrollBar {
                             policy: ScrollBar.AsNeeded
                             onPressedChanged: msgList.follow = !pressed && msgList.fromEnd() < 6
                         }
@@ -1941,7 +1964,7 @@ ApplicationWindow {
                                                 }
                                             }
                                             TapHandler { onTapped: root.jumpTo(msg.quoteId) }
-                                            HoverHandler { cursorShape: Qt.PointingHandCursor }
+                                            HandCursor {}
                                         }
 
                                         // images, video thumbnails, stickers
@@ -1979,7 +2002,7 @@ ApplicationWindow {
                                                 Icon { anchors.centerIn: parent; anchors.horizontalCenterOffset: 2; name: "play"; size: 24; tint: "white" }
                                             }
                                             TapHandler { onTapped: msg.activate() }
-                                            HoverHandler { cursorShape: Qt.PointingHandCursor }
+                                            HandCursor {}
                                         }
 
                                         // voice messages / audio: inline player
@@ -2007,7 +2030,7 @@ ApplicationWindow {
                                                     audio.failed = false
                                                 }
                                             }
-                                            AbstractButton {
+                                            ClickableButton {
                                                 id: playBtn
                                                 enabled: !audio.wantPlay
                                                 Accessible.name: audio.failed ? "Retry audio" : player.playbackState === MediaPlayer.PlayingState ? "Pause" : "Play"
@@ -2034,7 +2057,7 @@ ApplicationWindow {
                                             Column {
                                                 anchors.verticalCenter: parent.verticalCenter
                                                 spacing: 0
-                                                Slider {
+                                                DragSlider {
                                                     id: seek
                                                     width: 200
                                                     height: 28
@@ -2071,7 +2094,7 @@ ApplicationWindow {
                                                 Row {
                                                     spacing: 5
                                                     leftPadding: 4
-                                                    AbstractButton {
+                                                    ClickableButton {
                                                         visible: player.duration > 0 && !audio.failed
                                                         implicitWidth: 40; implicitHeight: 20
                                                         Accessible.name: "Playback speed " + player.playbackRate
@@ -2213,7 +2236,7 @@ ApplicationWindow {
                                                 // the save button handles its own clicks
                                                 onTapped: (ev) => { if (ev.position.x < docDl.x + docCol.x || ev.position.y < docCol.height - 58) msg.activate() }
                                             }
-                                            HoverHandler { cursorShape: Qt.PointingHandCursor }
+                                            HandCursor {}
                                         }
 
                                         // view-once media card
@@ -2347,7 +2370,7 @@ ApplicationWindow {
                                                 }
                                             }
                                             TapHandler { onTapped: root.call("link", msg.linkUrl) }
-                                            HoverHandler { cursorShape: Qt.PointingHandCursor }
+                                            HandCursor {}
                                             ToolTip.visible: lHover.hovered
                                             ToolTip.delay: 800
                                             ToolTip.text: msg.linkUrl
@@ -2431,6 +2454,7 @@ ApplicationWindow {
                                     border.width: 1
                                     border.color: t.line
                                     Text { id: reactText; anchors.centerIn: parent; text: msg.reactions; color: t.text; font.pixelSize: 13 }
+                                    HandCursor {}
                                     TapHandler { onTapped: msg.menu() }
                                 }
                             }
@@ -2456,7 +2480,7 @@ ApplicationWindow {
                     }
 
                     // jump to latest
-                    AbstractButton {
+                    ClickableButton {
                         id: jumpBtn
                         anchors.right: parent.right
                         anchors.bottom: parent.bottom
@@ -2513,7 +2537,7 @@ ApplicationWindow {
                     visible: count > 0
                     clip: true
                     model: JSON.parse(root.outboxJSON)
-                    ScrollBar.vertical: ScrollBar {}
+                    ScrollBar.vertical: DragScrollBar {}
                     delegate: Rectangle {
                         id: pending
                         required property var modelData
@@ -2552,21 +2576,21 @@ ApplicationWindow {
                                     color: t.text2; font.pixelSize: 12
                                 }
                             }
-                            Button {
+                            ActionButton {
                                 visible: !!pending.progress && pending.progress.Cancel
                                 text: "Cancel"; flat: true; implicitWidth: 76
                                 onClicked: root.call("cancelTransfer",pending.modelData.ID)
                             }
-                            Button {
+                            ActionButton {
                                 visible: pending.failed && pending.modelData.Download
                                 text: "Dismiss"; flat: true; implicitWidth: 80
                                 onClicked: root.call("downloadAction",pending.modelData.ID,"discard")
                             }
-                            Button {
+                            ActionButton {
                                 visible: pending.failed && !pending.modelData.Download; text: "Review"; flat: true; implicitWidth: 74
                                 onClicked: { reviewSend.itemData = pending.modelData; reviewText.text = pending.modelData.Text; reviewSend.open() }
                             }
-                            Button {
+                            ActionButton {
                                 visible: pending.failed; text: "Retry"; implicitWidth: 68
                                 enabled: pending.modelData.Download || !root.offline
                                 opacity: enabled ? 1 : 0.45
@@ -2717,7 +2741,7 @@ ApplicationWindow {
                             }
                         }
 
-                        CheckBox {
+                        ActionCheckBox {
                             visible: root.canSendAsFile && root.attachments.length > 0
                             checked: root.sendAsFile
                             text: root.attachments.length > 1 ? "Send as files" : "Send as file"
@@ -2824,6 +2848,7 @@ ApplicationWindow {
                                         Icon {
                                             name: "x"; size: 14; tint: t.text3
                                             anchors.verticalCenter: parent.verticalCenter
+                                            HandCursor {}
                                             TapHandler {
                                                 onTapped: { var l = root.attachments.slice(); l.splice(att.index, 1); root.attachments = l }
                                             }
@@ -3139,7 +3164,7 @@ ApplicationWindow {
                                             radius: 8
                                             readonly property bool current: index === completion.currentIndex
                                             color: current ? t.accentSoft : (cHover.hovered ? t.raisedHover : "transparent")
-                                            HoverHandler { id: cHover }
+                                            HandCursor { id: cHover }
                                             Rectangle {
                                                 visible: parent.current
                                                 width: 3; height: 18; radius: 1.5
@@ -3175,7 +3200,7 @@ ApplicationWindow {
                                 }
                             }
 
-                            AbstractButton {
+                            ClickableButton {
                                 id: sendBtn
                                 Layout.alignment: Qt.AlignBottom
                                 Layout.preferredWidth: 46
@@ -3248,7 +3273,7 @@ ApplicationWindow {
                 clip: true
                 contentHeight: infoCol.implicitHeight + 24
                 boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.vertical: ScrollBar {}
+                ScrollBar.vertical: DragScrollBar {}
 
                 Column {
                     id: infoCol
@@ -3288,7 +3313,7 @@ ApplicationWindow {
                             color: t.text2; font.pixelSize: 14
                             visible: text !== ""
                             TapHandler { onTapped: { root.call("copy", root.infoSub); root.statusText = "Copied " + root.infoSub } }
-                            HoverHandler { cursorShape: Qt.PointingHandCursor }
+                            HandCursor {}
                         }
                     }
 
@@ -3303,7 +3328,7 @@ ApplicationWindow {
                                 { icon: "pin", label: root.currentPinned ? "Unpin" : "Pin", act: "pin" },
                                 { icon: "archive", label: root.currentArchived ? "Unarchive" : "Archive", act: "archive" }
                             ]
-                            delegate: AbstractButton {
+                            delegate: ClickableButton {
                                 id: qa
                                 required property var modelData
                                 width: 92; height: 64
@@ -3405,7 +3430,7 @@ ApplicationWindow {
                                     { key: "files", label: "Files", n: root.infoFilesTotal },
                                     { key: "links", label: "Links", n: root.infoLinksTotal }
                                 ]
-                                delegate: AbstractButton {
+                                delegate: ClickableButton {
                                     id: tabBtn
                                     required property var modelData
                                     readonly property bool current: root.infoTabShown === modelData.key
@@ -3465,7 +3490,7 @@ ApplicationWindow {
                                 }
                                 Icon { visible: kind === "video"; anchors.centerIn: parent; name: "play"; size: 22; tint: tileImg.status === Image.Ready ? "white" : t.text3 }
                                 TapHandler { onTapped: viewer.showGallery(msgId, kind === "video" ? "video" : "image", media) }
-                                HoverHandler { cursorShape: Qt.PointingHandCursor }
+                                HandCursor {}
                             }
                         }
 
@@ -3579,7 +3604,7 @@ ApplicationWindow {
                             }
                         }
 
-                        AbstractButton {
+                        ClickableButton {
                             id: moreBtn
                             readonly property int loaded: root.infoTabShown === "media" ? mediaGrid.count : root.infoTabShown === "files" ? fileList.count : linkList.count
                             readonly property int total: root.infoTabShown === "media" ? root.infoMediaTotal : root.infoTabShown === "files" ? root.infoFilesTotal : root.infoLinksTotal
@@ -3843,7 +3868,16 @@ ApplicationWindow {
                     scale: viewer.zoom
                     Behavior on scale { NumberAnimation { duration: 90 } }
                 }
-                DragHandler { target: vimg; enabled: viewer.kind === "image" && viewer.zoom > 1; cursorShape: Qt.ClosedHandCursor }
+                HoverHandler {
+                    enabled: viewer.kind === "video" || panImage.enabled
+                    cursorShape: panImage.enabled ? Qt.OpenHandCursor : Qt.PointingHandCursor
+                }
+                DragHandler {
+                    id: panImage
+                    target: vimg
+                    enabled: viewer.kind === "image" && viewer.zoom > 1
+                    cursorShape: Qt.ClosedHandCursor
+                }
                 WheelHandler {
                     enabled: viewer.kind === "image"
                     onWheel: (ev) => viewer.zoomBy(ev.angleDelta.y > 0 ? 1.15 : 1 / 1.15)
@@ -3882,7 +3916,7 @@ ApplicationWindow {
                             text: viewer.failed ? "File unavailable" : viewer.progress ? (viewer.progress.Size || viewer.progress.Stage) : ""
                             color: "white"; font.pixelSize: 14
                         }
-                        Button {
+                        ActionButton {
                             text: viewer.failed ? "Retry" : "Cancel"
                             visible: viewer.failed || (!!viewer.progress && viewer.progress.Cancel)
                             onClicked: {
@@ -3939,7 +3973,7 @@ ApplicationWindow {
             }
 
             // ---- previous / next
-            component NavButton: AbstractButton {
+            component NavButton: ClickableButton {
                 id: nb
                 property string iconName
                 width: 44; height: 44
@@ -3967,7 +4001,7 @@ ApplicationWindow {
                         onClicked: vplayer.toggle()
                     }
                     Text { text: root.clock(vplayer.position); color: "white"; font.pixelSize: 12; font.features: { "tnum": 1 } }
-                    Slider {
+                    DragSlider {
                         id: seek
                         Layout.fillWidth: true
                         from: 0; to: Math.max(1, vplayer.duration)
@@ -4024,7 +4058,7 @@ ApplicationWindow {
                 spacing: 2
                 Repeater {
                     model: ["👍", "❤️", "😂", "😮", "😢", "🙏"]
-                    delegate: AbstractButton {
+                    delegate: ClickableButton {
                         required property string modelData
                         width: 32; height: 40
                         hoverEnabled: true
@@ -4035,7 +4069,7 @@ ApplicationWindow {
                         onClicked: { root.call("react", msgMenu.m.msgId, modelData); msgMenu.close() }
                     }
                 }
-                AbstractButton {
+                ClickableButton {
                     width: 32; height: 40
                     hoverEnabled: true
                     background: Rectangle { radius: 10; color: parent.hovered ? t.raisedHover : "transparent" }
@@ -4107,7 +4141,7 @@ ApplicationWindow {
             layoutDirection: Qt.RightToLeft
             spacing: 8
             padding: 16
-            AbstractButton {
+            ClickableButton {
                 id: delOk
                 implicitWidth: 100; implicitHeight: 36
                 hoverEnabled: true
@@ -4115,7 +4149,7 @@ ApplicationWindow {
                 contentItem: Text { text: "Delete"; color: "white"; font.weight: Font.DemiBold; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                 onClicked: { root.call("delete", deleteDialog.msgId); deleteDialog.close() }
             }
-            AbstractButton {
+            ClickableButton {
                 id: delCancel
                 implicitWidth: 100; implicitHeight: 36
                 hoverEnabled: true
@@ -4204,10 +4238,10 @@ ApplicationWindow {
                 }
             }
             RowLayout {
-                Button { text: "Discard"; flat: true; onClicked: { root.call("outbox", reviewSend.itemData.ID, "discard"); reviewSend.close() } }
+                ActionButton { text: "Discard"; flat: true; onClicked: { root.call("outbox", reviewSend.itemData.ID, "discard"); reviewSend.close() } }
                 Item { Layout.fillWidth: true }
-                Button { text: "Cancel"; flat: true; onClicked: reviewSend.close() }
-                Button {
+                ActionButton { text: "Cancel"; flat: true; onClicked: reviewSend.close() }
+                ActionButton {
                     text: root.offline ? "Save changes" : "Retry"; enabled: !!reviewSend.itemData.File || reviewText.text.trim() !== ""
                     onClicked: { root.call("outbox", reviewSend.itemData.ID, root.offline ? "save" : "edit", reviewText.text); reviewSend.close() }
                 }
@@ -4262,7 +4296,7 @@ ApplicationWindow {
             layoutDirection: Qt.RightToLeft
             spacing: 8
             padding: 16
-            AbstractButton {
+            ClickableButton {
                 id: delChatOk
                 implicitWidth: 100; implicitHeight: 36
                 hoverEnabled: true
@@ -4270,7 +4304,7 @@ ApplicationWindow {
                 contentItem: Text { text: "Delete"; color: "white"; font.weight: Font.DemiBold; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                 onClicked: { root.call("deleteChat", deleteChatDialog.jid); deleteChatDialog.close() }
             }
-            AbstractButton {
+            ClickableButton {
                 id: delChatCancel
                 implicitWidth: 100; implicitHeight: 36
                 hoverEnabled: true
@@ -4443,7 +4477,7 @@ ApplicationWindow {
                     font.pixelSize: 12
                     wrapMode: Text.WordWrap
                 }
-                AbstractButton {
+                ClickableButton {
                     id: genBtn
                     readonly property bool ready: imageDialog.skill !== "" && imageDialog.provider !== "" && imagePrompt.text.trim() !== ""
                     implicitWidth: 110; implicitHeight: 36
@@ -4711,7 +4745,7 @@ ApplicationWindow {
                             onAccepted: musicDialog.saveProfile()
                         }
                     }
-                    AbstractButton {
+                    ClickableButton {
                         id: mdSaveBtn
                         implicitWidth: 74; implicitHeight: 38
                         hoverEnabled: true
@@ -4747,7 +4781,7 @@ ApplicationWindow {
                 contentHeight: mdBody.implicitHeight
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                ScrollBar.vertical: DragScrollBar { policy: ScrollBar.AsNeeded }
                 WheelScroll { flick: mdScroll }
 
                 ColumnLayout {
@@ -4987,7 +5021,7 @@ ApplicationWindow {
                         Text { text: "Accent"; color: t.text3; font.pixelSize: 12; font.weight: Font.Medium }
                         Repeater {
                             model: musicDialog.accents
-                            AbstractButton {
+                            ClickableButton {
                                 id: mdSwatch
                                 required property var modelData
                                 readonly property bool selected: musicDialog.accent === modelData.id
@@ -5069,7 +5103,7 @@ ApplicationWindow {
                     }
                 }
 
-                AbstractButton {
+                ClickableButton {
                     id: mdAttachBtn
                     readonly property bool ready: musicDialog.localUrl !== "" && !musicDialog.loading
                     implicitWidth: 78; implicitHeight: 36
@@ -5092,7 +5126,7 @@ ApplicationWindow {
                     onClicked: musicDialog.attachBadge()
                 }
 
-                AbstractButton {
+                ClickableButton {
                     id: mdSendBtn
                     implicitWidth: 88; implicitHeight: 36
                     hoverEnabled: true
@@ -5516,7 +5550,7 @@ ApplicationWindow {
             Image { id: bpImg; anchors.fill: parent; source: bp.patch; smooth: true; cache: false }
         }
 
-        component EdTool: AbstractButton {
+        component EdTool: ClickableButton {
             id: tb
             property string iconName: ""
             property bool active: false
@@ -5589,7 +5623,7 @@ ApplicationWindow {
                     visible: editor.tool === "pen" || editor.tool === "arrow" || editor.tool === "text"
                     Repeater {
                         model: editor.swatches
-                        AbstractButton {
+                        ClickableButton {
                             id: sw
                             required property string modelData
                             readonly property bool active: Qt.colorEqual(editor.color, modelData)
@@ -5616,7 +5650,7 @@ ApplicationWindow {
                     Rectangle { width: 1; height: 22; color: editor.chromeHover; anchors.verticalCenter: parent.verticalCenter }
                     Repeater {
                         model: 3
-                        AbstractButton {
+                        ClickableButton {
                             id: sz
                             required property int index
                             implicitWidth: 30; implicitHeight: 30
@@ -5641,7 +5675,7 @@ ApplicationWindow {
                     spacing: 8
                     visible: editor.tool === "crop"
                     Text { anchors.verticalCenter: parent.verticalCenter; text: "Drag the corners or edges"; color: editor.ink2; font.pixelSize: 13 }
-                    AbstractButton {
+                    ClickableButton {
                         id: cropReset
                         anchors.verticalCenter: parent.verticalCenter
                         implicitHeight: 30; implicitWidth: crText.implicitWidth + 28
@@ -5653,7 +5687,7 @@ ApplicationWindow {
                         contentItem: Text { id: crText; text: "Reset"; color: editor.ink; font.pixelSize: 13; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                         onClicked: { editor.mutate(function (e) { e.crop = null }); editor.cropLive = [0, 0, editor.natW, editor.natH] }
                     }
-                    AbstractButton {
+                    ClickableButton {
                         id: cropDone
                         anchors.verticalCenter: parent.verticalCenter
                         implicitHeight: 30; implicitWidth: cdText.implicitWidth + 28
@@ -6055,7 +6089,7 @@ ApplicationWindow {
                                     layer.enabled: true
                                     layer.smooth: true
                                 }
-                                HoverHandler { id: thHover }
+                                HandCursor { id: thHover }
                                 TapHandler { onTapped: editor.select(th.index) }
                                 Rectangle {
                                     visible: thHover.hovered
@@ -6070,7 +6104,7 @@ ApplicationWindow {
                                 }
                             }
                         }
-                        AbstractButton {
+                        ClickableButton {
                             id: addMore
                             width: 58; height: 58
                             hoverEnabled: true
@@ -6115,14 +6149,14 @@ ApplicationWindow {
                             }
                         }
                     }
-                    CheckBox {
+                    ActionCheckBox {
                         visible: root.canSendAsFile
                         checked: root.sendAsFile
                         text: root.attachments.length > 1 ? "Send as files" : "Send as file"
                         palette.windowText: editor.ink
                         onClicked: root.sendAsFile = checked
                     }
-                    AbstractButton {
+                    ClickableButton {
                         id: edSend
                         Layout.preferredWidth: 46; Layout.preferredHeight: 46
                         hoverEnabled: true
@@ -6277,7 +6311,7 @@ ApplicationWindow {
                 visible: genCard.failed
                 Layout.alignment: Qt.AlignRight
                 spacing: 8
-                AbstractButton {
+                ClickableButton {
                     id: genEdit
                     implicitHeight: 30; implicitWidth: geText.implicitWidth + 28
                     hoverEnabled: true
@@ -6285,7 +6319,7 @@ ApplicationWindow {
                     contentItem: Text { id: geText; text: "Edit prompt"; color: t.text; font.pixelSize: 13; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                     onClicked: { var g = root.gen; root.gen = null; imageDialog.skill = g.skill; imageDialog.provider = g.provider; imageDialog.openWith(g.prompt) }
                 }
-                AbstractButton {
+                ClickableButton {
                     id: genRetry
                     implicitHeight: 30; implicitWidth: grText.implicitWidth + 28
                     hoverEnabled: true
@@ -6368,7 +6402,7 @@ ApplicationWindow {
                 clip: true
                 model: pickModel
                 boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.vertical: ScrollBar {}
+                ScrollBar.vertical: DragScrollBar {}
                 delegate: Item {
                     id: pk
                     required property string jid
@@ -6404,7 +6438,7 @@ ApplicationWindow {
                         Text { width: parent.width; text: pk.name; color: t.text; font.pixelSize: 14; elide: Text.ElideRight }
                         Text { text: pk.sub; color: t.text3; font.pixelSize: 12 }
                     }
-                    MouseArea { id: pkMa; anchors.fill: parent; hoverEnabled: true; onClicked: forwardPicker.toggle(pk.jid) }
+                    MouseArea { id: pkMa; cursorShape: Qt.PointingHandCursor; anchors.fill: parent; hoverEnabled: true; onClicked: forwardPicker.toggle(pk.jid) }
                 }
             }
             Rectangle {
@@ -6418,7 +6452,7 @@ ApplicationWindow {
                     text: forwardPicker.pickedCount === 0 ? "Select chats" : forwardPicker.pickedCount + " selected"
                     color: t.text2; font.pixelSize: 13
                 }
-                AbstractButton {
+                ClickableButton {
                     id: fwdSend
                     anchors.right: parent.right; anchors.rightMargin: 16
                     anchors.verticalCenter: parent.verticalCenter
@@ -6505,7 +6539,7 @@ ApplicationWindow {
                 spacing: 2
                 Repeater {
                     model: root.emojiGroups
-                    delegate: AbstractButton {
+                    delegate: ClickableButton {
                         required property string modelData
                         width: 36; height: 34
                         hoverEnabled: true
@@ -6536,7 +6570,7 @@ ApplicationWindow {
                 cellWidth: Math.floor(width / 9)
                 cellHeight: cellWidth
                 boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.vertical: ScrollBar {}
+                ScrollBar.vertical: DragScrollBar {}
                 property string hoverName: ""
                 function pick(e) {
                     if (emojiPicker.reactMode) {
@@ -6546,7 +6580,7 @@ ApplicationWindow {
                         root.insertEmoji(e)
                     }
                 }
-                delegate: AbstractButton {
+                delegate: ClickableButton {
                     required property string e
                     required property string name
                     width: grid.cellWidth
@@ -6602,7 +6636,7 @@ ApplicationWindow {
                         Text { text: modelData; color: t.text2; font.pixelSize: 14; anchors.verticalCenter: parent.verticalCenter; width: 264; wrapMode: Text.Wrap }
                     }
                 }
-                AbstractButton {
+                ClickableButton {
                     id: qrCancelBtn
                     implicitWidth: 100; implicitHeight: 34
                     hoverEnabled: true
@@ -6629,7 +6663,7 @@ ApplicationWindow {
         // swallow stray clicks so nothing behind Settings activates
         MouseArea { anchors.fill: parent }
 
-        component SettingToggle: AbstractButton {
+        component SettingToggle: ClickableButton {
             id: st
             checkable: true
             implicitWidth: 42; implicitHeight: 24
@@ -6858,7 +6892,7 @@ ApplicationWindow {
                                 { id: "accounts", label: "Accounts", icon: "users",   badge: root.linkedAccountCount + "/" + Math.max(3, root.accountsList.length) },
                                 { id: "plugins",  label: "Plugins",  icon: "plug",    badge: "" + root.activePluginCount }
                             ]
-                            delegate: AbstractButton {
+                            delegate: ClickableButton {
                                 id: navItem
                                 required property var modelData
                                 width: parent.width
@@ -6937,7 +6971,7 @@ ApplicationWindow {
                 contentWidth: width
                 contentHeight: settingsBody.implicitHeight + 64
                 boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                ScrollBar.vertical: DragScrollBar { policy: ScrollBar.AsNeeded }
 
                 Item {
                     id: settingsBody
@@ -7016,7 +7050,7 @@ ApplicationWindow {
                                             color: t.text2; font.pixelSize: 12; wrapMode: Text.WordWrap
                                         }
                                     }
-                                    HoverHandler { cursorShape: Qt.PointingHandCursor }
+                                    HandCursor {}
                                     TapHandler { onTapped: root.call("layout", layCard.modelData.id) }
                                 }
                             }
@@ -7032,7 +7066,7 @@ ApplicationWindow {
                                 RowLayout {
                                     Layout.fillWidth: true
                                     Text { text: "Message size"; color: t.text; font.weight: Font.DemiBold; Layout.preferredWidth: 128 }
-                                    Slider {
+                                    DragSlider {
                                         id: sizeSlider
                                         Layout.fillWidth: true
                                         from: 12; to: 24; stepSize: 1; snapMode: Slider.SnapAlways
@@ -7045,7 +7079,7 @@ ApplicationWindow {
                                 RowLayout {
                                     Layout.fillWidth: true
                                     Text { text: "Maximum width"; color: t.text; font.weight: Font.DemiBold; Layout.preferredWidth: 128 }
-                                    Slider {
+                                    DragSlider {
                                         id: widthSlider
                                         Layout.fillWidth: true
                                         from: 420; to: 1080; stepSize: 20; snapMode: Slider.SnapAlways
@@ -7062,7 +7096,7 @@ ApplicationWindow {
                                         text: "See you tomorrow at 10!"
                                         font.pixelSize: root.messageSize; color: t.text; wrapMode: Text.Wrap
                                     }
-                                    Button {
+                                    ActionButton {
                                         text: "Reset"; flat: true
                                         enabled: root.messageSize !== 15 || root.columnWidth !== 680
                                         onClicked: root.call("reading", "15", "680")
@@ -7238,7 +7272,7 @@ ApplicationWindow {
                                                 color: t.text2; font.pixelSize: 13
                                             }
                                         }
-                                        AbstractButton {
+                                        ClickableButton {
                                             id: sAccBtn
                                             readonly property bool li: sAccCard.modelData.loggedIn
                                             implicitWidth: sAccBtnTxt.implicitWidth + 28
@@ -7323,7 +7357,7 @@ ApplicationWindow {
                                         RowLayout {
                                             Layout.fillWidth: true
                                             Item { Layout.fillWidth: true }
-                                            AbstractButton {
+                                            ClickableButton {
                                                 id: xmppSubmitBtn
                                                 readonly property bool ready: xmppJidField.text.trim() !== "" && xmppPassField.text !== ""
                                                 implicitWidth: 110; implicitHeight: 34; hoverEnabled: true; enabled: ready
@@ -7352,7 +7386,7 @@ ApplicationWindow {
                                     Text { text: "WhatsUp / Signum / Stanza"; color: t.text; font.pixelSize: 14; font.weight: Font.DemiBold }
                                     Text { width: parent.width; text: "Import existing chat history, avatars, media, and sessions from standalone clients."; color: t.text2; font.pixelSize: 12; wrapMode: Text.WordWrap }
                                 }
-                                AbstractButton {
+                                ClickableButton {
                                     id: migrateBtn
                                     implicitHeight: 34; implicitWidth: migTxt.implicitWidth + 24
                                     hoverEnabled: true
@@ -7376,7 +7410,7 @@ ApplicationWindow {
                                     Text { text: "Gajim XMPP History"; color: t.text; font.pixelSize: 14; font.weight: Font.DemiBold }
                                     Text { width: parent.width; text: "Import historical XMPP messages from your local Gajim logs.db."; color: t.text2; font.pixelSize: 12; wrapMode: Text.WordWrap }
                                 }
-                                AbstractButton {
+                                ClickableButton {
                                     id: gajimBtn
                                     implicitHeight: 34; implicitWidth: gajTxt.implicitWidth + 24
                                     hoverEnabled: true
@@ -7404,7 +7438,7 @@ ApplicationWindow {
                                 Text { text: "Plugins"; color: t.text; font.pixelSize: 24; font.weight: Font.Bold }
                                 Text { text: "Manage built-in and custom slash-command plugins triggered with / in any chat."; color: t.text2; font.pixelSize: 14; wrapMode: Text.WordWrap; width: parent.width }
                             }
-                            AbstractButton {
+                            ClickableButton {
                                 id: openPDirBtn
                                 implicitHeight: 34; implicitWidth: openPDirRow.implicitWidth + 22
                                 hoverEnabled: true
@@ -7418,7 +7452,7 @@ ApplicationWindow {
                                 }
                                 onClicked: root.call("openPluginsDir")
                             }
-                            AbstractButton {
+                            ClickableButton {
                                 id: reloadPlugBtn
                                 implicitHeight: 34; implicitWidth: reloadPlugRow.implicitWidth + 22
                                 hoverEnabled: true
