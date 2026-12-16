@@ -113,7 +113,7 @@ func TestXMPPArchiveBeyondTenPages(t *testing.T) {
 	if pages != 15 {
 		t.Fatalf("stopped after %d pages", pages)
 	}
-	x.syncArchive(func(q history.Query) (history.Result, error) {
+	err = x.syncArchive(func(q history.Query) (history.Result, error) {
 		pages++
 		if pages > 16 || q.PageID != "15" {
 			t.Fatalf("unexpected request %d after %q", pages, q.PageID)
@@ -122,4 +122,35 @@ func TestXMPPArchiveBeyondTenPages(t *testing.T) {
 		res.Set.Last = q.PageID
 		return res, nil
 	})
+	if err == nil {
+		t.Fatal("incomplete sync with repeated cursor was reported as successful")
+	}
+}
+
+func TestXMPPDecryptionFailure(t *testing.T) {
+	db, err := OpenMsgStore(filepath.Join(t.TempDir(), "messages.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ui := &xmppTestUI{}
+	x := &XMPP{accountJID: jid.MustParse("me@example.org"), ui: ui, store: db.Scope(ProtoXMPP)}
+	const peer = "friend@example.org"
+	m := xmlMessageFull{ID: "locked", From: peer, Body: "fallback", Encrypted: &xmlOMEMOEncrypted{Payload: "!invalid!"}}
+	x.processMessage(context.Background(), &m, "", 0, true, false)
+	if _, ok := x.store.Message(peer, m.ID); ok {
+		t.Fatal("old archive generated a placeholder")
+	}
+	x.processMessage(context.Background(), &m, "", 0, false, false)
+	saved, ok := x.store.Message(peer, m.ID)
+	if !ok || saved.Kind != "decrypt-error" || saved.Text == m.Body || len(ui.incoming) != 1 {
+		t.Fatalf("missing live failure: %+v", saved)
+	}
+	saved.Kind, saved.Text = "", "recovered"
+	if !x.store.recoverEncrypted(saved) || x.store.recoverEncrypted(saved) {
+		t.Fatal("expected exactly one recovery")
+	}
+	if got, _ := x.store.Message(peer, m.ID); got.Text != "recovered" || got.Kind != "" {
+		t.Fatalf("after recovery: %+v", got)
+	}
 }

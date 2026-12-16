@@ -363,8 +363,9 @@ func (x *XMPP) pingLoop(ctx context.Context, sess *xmpp.Session) {
 
 func (x *XMPP) bootstrapSession(ctx context.Context, sess *xmpp.Session) {
 	// 1. Ensure OMEMO identity & prekeys exist.
-	if err := x.omemo.EnsureIdentity(); err != nil {
-		x.ui.Status("OMEMO init error: " + err.Error())
+	identityErr := x.omemo.EnsureIdentity()
+	if identityErr != nil {
+		x.ui.Status("OMEMO init error: " + identityErr.Error())
 	}
 
 	// 2. Send initial available presence.
@@ -392,6 +393,9 @@ func (x *XMPP) bootstrapSession(ctx context.Context, sess *xmpp.Session) {
 
 	// 7. Catch up missed messages from MAM (XEP-0313).
 	x.syncMAM(ctx, sess)
+	if identityErr != nil && ctx.Err() == nil {
+		x.ui.Status("OMEMO init error: " + identityErr.Error())
+	}
 
 	if x.avatars != nil {
 		x.avatars.RetryFailed()
@@ -523,15 +527,29 @@ func (x *XMPP) fetchBundle(ctx context.Context, sess *xmpp.Session, target jid.J
 }
 
 func (x *XMPP) syncMAM(ctx context.Context, sess *xmpp.Session) {
-	x.syncArchive(func(q history.Query) (history.Result, error) {
+	page := 0
+	err := x.syncArchive(func(q history.Query) (history.Result, error) {
+		page++
+		if ctx.Err() != nil {
+			return history.Result{}, ctx.Err()
+		}
+		x.ui.Status(fmt.Sprintf("Syncing message history · page %d…", page))
 		// Bound each request independently so a large archive can finish.
 		pageCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 		defer cancel()
 		return history.Fetch(pageCtx, q, jid.JID{}, sess)
 	})
+	if ctx.Err() != nil {
+		return
+	}
+	if err != nil {
+		x.ui.Status("History sync incomplete · " + err.Error())
+		return
+	}
+	x.ui.Status("")
 }
 
-func (x *XMPP) syncArchive(fetch func(history.Query) (history.Result, error)) {
+func (x *XMPP) syncArchive(fetch func(history.Query) (history.Result, error)) error {
 	// Older versions advanced the cursor even when every message failed
 	// to decode. Start a fresh, account-specific checkpoint to replay the
 	// recent archive once. AddMessage deduplicates previously saved rows.
@@ -548,14 +566,20 @@ func (x *XMPP) syncArchive(fetch func(history.Query) (history.Result, error)) {
 	for {
 		res, err := fetch(q)
 		last := res.Set.Last
-		if err != nil || last == "" || seen[last] {
-			return
+		if err != nil {
+			return err
+		}
+		if last == "" || seen[last] {
+			if res.Complete {
+				return nil
+			}
+			return errors.New("server returned no new archive page")
 		}
 		seen[last] = true
 		x.store.SetMAMState(checkpoint, last, time.Now().Unix())
 		q.PageID = last
 		if res.Complete {
-			return
+			return nil
 		}
 	}
 }
@@ -971,32 +995,33 @@ func (x *XMPP) processMessage(ctx context.Context, m *xmlMessageFull, mamID stri
 
 	// Decrypt OMEMO payload if present.
 	text := m.Body
+	decryptFailed := false
 	encrypted := false
 	if m.Encrypted != nil {
 		encrypted = true
 		parsed, err := ParseOMEMOEncrypted(*m.Encrypted)
-		if err != nil {
-			return
+		var isKeyTransport bool
+		if err == nil {
+			text, isKeyTransport, err = x.omemo.DecryptOMEMO(ctx, fromBare, parsed)
 		}
-		plain, isKeyTransport, err := x.omemo.DecryptOMEMO(ctx, fromBare, parsed)
 		if err != nil {
-			// Old MAM messages encrypted before our device existed or already ratcheted
-			// are expected to fail decryption; don't spam error bubbles for MAM.
-			if fromMAM {
+			// Old archives may predate this device. Key transports carry no chat text.
+			if fromMAM || fromMe || strings.TrimSpace(m.Encrypted.Payload) == "" {
 				return
 			}
-			// For live messages addressed to us that failed, send KeyTransport heal.
-			if !fromMe && parsed.SID != 0 {
+			if parsed != nil && parsed.SID != 0 {
 				go x.healOMEMOSession(fromBare, parsed.SID)
 			}
-			return
+			// Never apply an undecryptable correction or open a fallback attachment.
+			m.Replace, m.OOB, m.Reply = nil, nil, nil
+			text = "🔒 This device couldn't decrypt this message."
+			decryptFailed = true
+		} else {
+			if isKeyTransport {
+				return
+			}
+			go x.replenishPreKeysIfNeeded()
 		}
-		if isKeyTransport {
-			return
-		}
-		text = plain
-		// Replenish prekeys if one was consumed.
-		go x.replenishPreKeysIfNeeded()
 	}
 
 	if text == "" && (m.OOB == nil || m.OOB.URL == "") {
@@ -1099,12 +1124,18 @@ func (x *XMPP) processMessage(ctx context.Context, m *xmlMessageFull, mamID stri
 		}
 	}
 
+	if decryptFailed {
+		msg.Kind = "decrypt-error"
+	}
 	countUnread := !fromMAM && !fromMe
 	isNew := x.store.AddMessage(msg, countUnread)
 	if stanzaID != "" {
 		x.store.SetMAMState(chat, stanzaID, ts)
 	}
 	if !isNew {
+		if encrypted && !decryptFailed && x.store.recoverEncrypted(msg) {
+			x.ui.Changed(chat)
+		}
 		return
 	}
 
@@ -1116,7 +1147,7 @@ func (x *XMPP) processMessage(ctx context.Context, m *xmlMessageFull, mamID stri
 	}
 
 	// Send XEP-0184 delivery receipt if requested on live incoming messages.
-	if !fromMAM && !fromCarbon && !fromMe && m.ReceiptReq != nil && m.ID != "" {
+	if !decryptFailed && !fromMAM && !fromCarbon && !fromMe && m.ReceiptReq != nil && m.ID != "" {
 		go x.sendDeliveryReceipt(chat, m.ID)
 	}
 
@@ -1590,6 +1621,9 @@ func (x *XMPP) MarkRead(chat string) {
 		return
 	}
 	last := unread[len(unread)-1]
+	if m, ok := x.store.Message(chat, last.ID); ok && m.Kind == "decrypt-error" {
+		return
+	}
 	targetID := last.ID
 	if last.StanzaID != "" {
 		targetID = last.StanzaID

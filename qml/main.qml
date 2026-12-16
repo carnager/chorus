@@ -18,6 +18,20 @@ ApplicationWindow {
 
     // ---- state set from Go ----
     property string currentJid: ""
+    property int currentUnread: 0
+    property string audioFailure: ""
+    property string outboxJSON: "[]"
+    readonly property bool readingLatest: msgList.atBottom && !settingsOpen && !viewer.opened && !editor.opened && !reviewSend.opened
+    onReadingLatestChanged: if (readingLatest && currentJid !== "") call("latest", currentJid)
+    readonly property var currentAccount: accountsList.find(a => a.id === currentProto) || null
+    readonly property bool offline: currentAccount !== null && !currentAccount.connected
+    readonly property string accountNotice: {
+        if (!currentAccount) return ""
+        var status = currentAccount.status || ""
+        if (offline) return currentProtoLabel + " · " + (!currentAccount.loggedIn ? "Account not linked" :
+            status && status !== "Connected" ? status : "Offline")
+        return status && status !== "Connected" && status !== "Connecting…" ? status : ""
+    }
     property string currentName: ""
     property string currentSubtitle: ""
     property bool currentTyping: false
@@ -178,6 +192,10 @@ ApplicationWindow {
         gen = null
         addAttachments([imageResult])
     }
+    property string attachmentSizes: "{}"
+    readonly property var attachmentSizeMap: JSON.parse(attachmentSizes)
+    readonly property string attachmentRequest: JSON.stringify(attachments)
+    onAttachmentRequestChanged: if (attachments.length) call("attachmentSizes", attachmentRequest)
     onAttachmentsChanged: {
         if (attachments.length === 0 && editor.opened) editor.close()
         draftTimer.restart()
@@ -256,6 +274,7 @@ ApplicationWindow {
 
     onRaiseRequestChanged: { root.show(); root.raise(); root.requestActivate(); composer.forceActiveFocus() }
     onCurrentJidChanged: {
+        reviewSend.close()
         if (draftJid !== "") saveDraft(draftJid)
         cancelCompose(); attachments = []; composer.text = ""
         draftJid = currentJid
@@ -489,11 +508,12 @@ ApplicationWindow {
         implicitWidth: size
         implicitHeight: size
         hoverEnabled: true
-        focusPolicy: Qt.NoFocus
-        ToolTip.visible: tip !== "" && hovered
+        focusPolicy: Qt.TabFocus
+        Accessible.name: tip
+        ToolTip.visible: tip !== "" && (hovered || visualFocus)
         ToolTip.text: tip
         ToolTip.delay: 600
-        background: Rectangle { radius: ib.size / 2; color: ib.down ? t.selected : (ib.hovered ? t.hover : "transparent") }
+        background: Rectangle { border.width: ib.visualFocus ? 2 : 0; border.color: t.accent; radius: ib.size / 2; color: ib.down ? t.selected : (ib.hovered ? t.hover : "transparent") }
         contentItem: Item {
             Icon { anchors.centerIn: parent; name: ib.iconName; size: ib.iconSize; tint: ib.hovered ? t.text : ib.tint }
         }
@@ -812,6 +832,7 @@ ApplicationWindow {
         Rectangle {
             Layout.fillHeight: true
             Layout.preferredWidth: 360
+            visible: !root.infoOpen || root.width >= 1140
             color: t.panel
 
             ColumnLayout {
@@ -914,9 +935,10 @@ ApplicationWindow {
                         implicitHeight: 26
                         implicitWidth: scRow.implicitWidth + 16
                         hoverEnabled: true
-                        focusPolicy: Qt.NoFocus
+                        focusPolicy: Qt.TabFocus
                         background: Rectangle {
                             radius: 13
+                            border.color: t.accent; border.width: sc.visualFocus ? 2 : 0
                             color: sc.active ? t.accentSoft : (sc.hovered ? t.hover : t.field)
                         }
                         contentItem: Item {
@@ -1005,7 +1027,7 @@ ApplicationWindow {
                     Text {
                         anchors.centerIn: parent
                         visible: chatList.count === 0
-                        text: search.text !== "" ? "No chats or contacts found" : (root.chatFilter === "unread" ? "No unread chats" : "No chats yet")
+                        text: search.text !== "" ? "No chats or contacts found" : (root.chatFilter === "unread" ? "No unread chats" : root.chatFilter === "groups" ? "No group chats" : root.chatFilter !== "" ? "No " + ({wa: "WhatsApp", sig: "Signal", xmpp: "XMPP"})[root.chatFilter] + " chats" : "No chats yet")
                         color: t.text3
                         font.pixelSize: 14
                     }
@@ -1329,8 +1351,10 @@ ApplicationWindow {
                                 Icon { name: root.currentEncrypted ? "lock" : "unlock"; size: 13; tint: root.currentEncrypted ? t.accent : t.text3; anchors.verticalCenter: parent.verticalCenter }
                                 Text { text: root.currentEncrypted ? "OMEMO" : "Plaintext"; color: root.currentEncrypted ? t.accent : t.text3; font.pixelSize: 11; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
                             }
+                            ToolTip.visible: encryptionHover.hovered
+                            ToolTip.text: root.currentEncrypted ? "Outgoing messages use OMEMO. Click to change." : "Outgoing messages are unencrypted. Click to change."
                             TapHandler { onTapped: { encryptMenu.jid = root.currentJid; encryptMenu.popup() } }
-                            HoverHandler { cursorShape: Qt.PointingHandCursor }
+                            HoverHandler { id: encryptionHover; cursorShape: Qt.PointingHandCursor }
                         }
                         Item { width: 6; height: 1; visible: root.currentHasOMEMO }
                         Rectangle {
@@ -1372,6 +1396,35 @@ ApplicationWindow {
                         }
                     }
                     Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: t.line }
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: visible ? noticeRow.implicitHeight + 12 : 0
+                    visible: root.accountNotice !== ""
+                    color: root.offline ? t.field : t.accentSoft
+                    RowLayout {
+                        id: noticeRow
+                        anchors.left: parent.left; anchors.right: parent.right
+                        anchors.leftMargin: 16; anchors.rightMargin: 12
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 10
+                        Rectangle {
+                            width: 8; height: 8; radius: 4
+                            color: root.offline ? "#e89a36" : t.accent
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: root.accountNotice
+                            textFormat: Text.PlainText
+                            color: t.text; font.pixelSize: 13
+                            wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight
+                            ToolTip.visible: noticeHover.hovered && truncated
+                            ToolTip.text: text
+                            HoverHandler { id: noticeHover }
+                        }
+                        Button { flat: true; text: "Accounts"; visible: root.offline; onClicked: root.openSettings("accounts") }
+                    }
                 }
 
                 // ---- find in chat
@@ -1517,12 +1570,13 @@ ApplicationWindow {
                             }
                             width: ListView.view.width
                             spacing: 0
+                            readonly property string receipt: status === 2 ? "Read" : status === 1 ? "Delivered" : "Sent · Delivery unconfirmed"
                             readonly property bool group: root.isGroupJid(root.currentJid)
                             readonly property bool sticker: kind === "sticker" && !deleted
                             readonly property bool visualMedia: (kind === "image" || kind === "video" || kind === "sticker") && !deleted
                             readonly property bool mediaOnly: visualMedia && body === "" && quoteId === "" && !showSender
                             readonly property string who: fromMe ? "You" : (senderName !== "" ? senderName : root.currentName)
-                            readonly property color fg: fromMe && !page ? t.outText : t.text
+                            readonly property color fg: kind === "decrypt-error" ? t.text2 : fromMe && !page ? t.outText : t.text
                             // page layout: one column, a name + picture per run, no bubbles
                             readonly property bool page: root.pageLayout
                             readonly property real maxW: page ? Math.max(200, Math.min(msgList.width - 72 - 64, 680)) : msgList.maxBubble
@@ -1568,7 +1622,7 @@ ApplicationWindow {
                                 }
                             }
 
-                            Item { width: 1; height: msg.first ? (msg.page ? 10 : 6) : 0 }
+                            Item { width: 1; height: msg.first ? (msg.page ? 12 : 6) : (msg.page ? 3 : 0) }
 
                             Item {
                                 id: row
@@ -1590,14 +1644,18 @@ ApplicationWindow {
                                 // (and its time on hover), level with its first line
                                 Row {
                                     visible: msg.page
-                                    anchors.right: parent.right; anchors.rightMargin: 58
+                                    anchors.right: parent.right; anchors.rightMargin: 50
                                     y: bubble.y + content.y + (runHead.visible ? runHead.height + content.spacing : 0)
                                        + (fwdLabel.visible ? fwdLabel.height + content.spacing : 0) + 2
                                     spacing: 4
-                                    Text { visible: bubbleHover.hovered; text: msg.time; color: t.text3; font.pixelSize: 11; anchors.verticalCenter: parent.verticalCenter }
+                                    Text { visible: bubbleHover.hovered && !msg.first && row.width > msg.colX + msg.maxW + 108; text: msg.time; color: t.text3; font.pixelSize: 11; anchors.verticalCenter: parent.verticalCenter }
                                     Icon {
                                         visible: msg.fromMe && !msg.deleted
                                         anchors.verticalCenter: parent.verticalCenter
+                                        Accessible.name: msg.receipt
+                                        ToolTip.visible: receiptHover0.hovered
+                                        ToolTip.text: msg.time + " · " + msg.receipt
+                                        HoverHandler { id: receiptHover0 }
                                         name: msg.status === 0 ? "check" : "checks"; size: 14
                                         tint: msg.status === 2 ? t.read : t.text3
                                     }
@@ -1766,7 +1824,7 @@ ApplicationWindow {
                                             Image {
                                                 id: img
                                                 anchors.fill: parent
-                                                source: msg.media
+                                                source: msg.visualMedia ? msg.media : ""
                                                 asynchronous: true
                                                 autoTransform: true
                                                 fillMode: msg.sticker ? Image.PreserveAspectFit : Image.PreserveAspectCrop
@@ -1790,14 +1848,24 @@ ApplicationWindow {
                                             visible: (msg.kind === "voice" || msg.kind === "audio") && !msg.deleted
                                             spacing: 10
                                             property bool wantPlay: false
+                                            property bool failed: false
+                                            Connections {
+                                                target: root
+                                                function onAudioFailureChanged() {
+                                                    if (root.audioFailure === msg.msgId) { audio.wantPlay = false; audio.failed = true }
+                                                }
+                                            }
                                             MediaPlayer {
                                                 id: player
+                                                onErrorOccurred: { audio.wantPlay = false; audio.failed = true }
                                                 source: audio.visible && msg.media !== "" && !msg.media.endsWith("_thumb.jpg") ? msg.media : ""
                                                 audioOutput: AudioOutput {}
                                                 onSourceChanged: if (audio.wantPlay && source != "") { audio.wantPlay = false; play() }
                                             }
                                             AbstractButton {
                                                 id: playBtn
+                                                enabled: !audio.wantPlay
+                                                Accessible.name: audio.failed ? "Retry audio" : player.playbackState === MediaPlayer.PlayingState ? "Pause" : "Play"
                                                 width: 42; height: 42
                                                 anchors.verticalCenter: parent.verticalCenter
                                                 hoverEnabled: true
@@ -1813,6 +1881,7 @@ ApplicationWindow {
                                                     }
                                                 }
                                                 onClicked: {
+                                                    audio.failed = false
                                                     if (player.source == "") { audio.wantPlay = true; root.call("loadAudio", msg.msgId); return }
                                                     if (player.playbackState === MediaPlayer.PlayingState) player.pause(); else player.play()
                                                 }
@@ -1847,7 +1916,7 @@ ApplicationWindow {
                                                     leftPadding: 4
                                                     Icon { name: "mic"; size: 12; tint: t.text3; visible: msg.kind === "voice"; anchors.verticalCenter: parent.verticalCenter }
                                                     Text {
-                                                        text: player.playbackState !== MediaPlayer.StoppedState
+                                                        text: audio.failed ? "Failed · Tap to retry" : player.playbackState !== MediaPlayer.StoppedState
                                                               ? Math.floor(player.position / 60000) + ":" + ("0" + Math.floor(player.position / 1000) % 60).slice(-2)
                                                               : msg.duration
                                                         color: t.text3
@@ -2134,6 +2203,10 @@ ApplicationWindow {
                                             Icon {
                                                 visible: msg.fromMe && !msg.deleted && !msg.page
                                                 anchors.verticalCenter: parent.verticalCenter
+                                                Accessible.name: msg.receipt
+                                                ToolTip.visible: receiptHover1.hovered
+                                                ToolTip.text: msg.time + " · " + msg.receipt
+                                                HoverHandler { id: receiptHover1 }
                                                 name: msg.status === 0 ? "check" : "checks"
                                                 size: 15
                                                 tint: msg.status === 2 ? t.read : t.text3
@@ -2159,6 +2232,10 @@ ApplicationWindow {
                                             Icon {
                                                 visible: msg.fromMe
                                                 anchors.verticalCenter: parent.verticalCenter
+                                                Accessible.name: msg.receipt
+                                                ToolTip.visible: receiptHover2.hovered
+                                                ToolTip.text: msg.time + " · " + msg.receipt
+                                                HoverHandler { id: receiptHover2 }
                                                 name: msg.status === 0 ? "check" : "checks"; size: 14
                                                 tint: msg.status === 2 ? t.read : "white"
                                             }
@@ -2215,6 +2292,13 @@ ApplicationWindow {
                             border.color: t.line
                         }
                         contentItem: Item { Icon { anchors.centerIn: parent; name: "down"; size: 20; tint: t.text2 } }
+                        Accessible.name: root.currentUnread > 0 ? root.currentUnread + " unread messages. Jump to latest" : "Jump to latest"
+                        Rectangle {
+                            visible: root.currentUnread > 0
+                            anchors.right: parent.right; anchors.top: parent.top; anchors.topMargin: -8
+                            color: t.accent; radius: 10; height: 20; width: Math.max(20, jumpCount.implicitWidth + 10)
+                            Text { id: jumpCount; anchors.centerIn: parent; text: root.currentUnread; color: t.accentFg; font.pixelSize: 12; font.bold: true }
+                        }
                         onClicked: msgList.scrollToEnd()
                     }
 
@@ -2236,6 +2320,57 @@ ApplicationWindow {
                                 spacing: 10
                                 Icon { anchors.horizontalCenter: parent.horizontalCenter; name: "clip"; size: 34; tint: t.accent }
                                 Text { text: "Drop files to send"; color: t.accent; font.pixelSize: 18; font.weight: Font.DemiBold }
+                            }
+                        }
+                    }
+                }
+
+                ListView {
+                    id: pendingList
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Math.min(count * 62, 124)
+                    visible: count > 0
+                    clip: true
+                    model: JSON.parse(root.outboxJSON)
+                    ScrollBar.vertical: ScrollBar {}
+                    delegate: Rectangle {
+                        id: pending
+                        required property var modelData
+                        readonly property bool failed: modelData.Failure !== ""
+                        width: ListView.view.width; height: 62
+                        color: t.panel
+                        Rectangle { width: 3; height: parent.height; color: pending.failed ? t.danger : t.accent }
+                        Rectangle { width: parent.width; height: 1; color: t.line }
+                        RowLayout {
+                            anchors.fill: parent; anchors.leftMargin: 14; anchors.rightMargin: 12
+                            spacing: 8
+                            BusyIndicator { visible: running; running: !pending.failed; Layout.preferredWidth: 24; Layout.preferredHeight: 24 }
+                            ColumnLayout {
+                                Layout.fillWidth: true; spacing: 3
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: (pending.failed ? "Send failed  ·  " : "Sending  ·  ") + pending.modelData.Label
+                                    textFormat: Text.PlainText; elide: Text.ElideRight
+                                    color: pending.failed ? t.danger : t.text
+                                    font.pixelSize: 13; font.weight: Font.DemiBold
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    visible: pending.failed
+                                    text: pending.modelData.Failure
+                                    textFormat: Text.PlainText; elide: Text.ElideRight
+                                    color: t.text2; font.pixelSize: 12
+                                }
+                            }
+                            Button {
+                                visible: pending.failed; text: "Review"; flat: true; implicitWidth: 74
+                                onClicked: { reviewSend.itemData = pending.modelData; reviewText.text = pending.modelData.Text; reviewSend.open() }
+                            }
+                            Button {
+                                visible: pending.failed; text: "Retry"; implicitWidth: 68
+                                enabled: !root.offline
+                                opacity: enabled ? 1 : 0.45
+                                onClicked: root.call("outbox", pending.modelData.ID, "retry")
                             }
                         }
                     }
@@ -2389,6 +2524,8 @@ ApplicationWindow {
                                     required property string modelData
                                     required property int index
                                     readonly property string type: root.fileIcon(modelData)
+                                    readonly property string fileSize: root.attachmentSizeMap[modelData] || ""
+                                    readonly property bool wavDocument: root.currentProto === "wa" && /\.wav$/i.test(modelData)
                                     readonly property string frame: root.attachFrames[modelData] === undefined ? "" : root.attachFrames[modelData]
                                     // pictures and videos get a real preview; anything
                                     // that can't be shown stays a file chip
@@ -2435,7 +2572,7 @@ ApplicationWindow {
                                         Text {
                                             anchors.fill: parent; anchors.leftMargin: 6; anchors.rightMargin: 6
                                             verticalAlignment: Text.AlignVCenter
-                                            text: root.fileName(att.modelData)
+                                            text: root.fileName(att.modelData) + (att.fileSize ? " · " + att.fileSize : "")
                                             color: "white"; font.pixelSize: 11
                                             elide: Text.ElideMiddle; textFormat: Text.PlainText
                                         }
@@ -2465,7 +2602,11 @@ ApplicationWindow {
                                             color: t.accentSoft
                                             Icon { anchors.centerIn: parent; name: att.type; size: 16; tint: t.accent }
                                         }
-                                        Text { text: root.fileName(att.modelData); color: t.text; font.pixelSize: 13; anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideMiddle; width: Math.min(implicitWidth, 260) }
+                                        Column {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            Text { text: root.fileName(att.modelData); textFormat: Text.PlainText; color: t.text; font.pixelSize: 13; elide: Text.ElideMiddle; width: Math.min(implicitWidth, 260) }
+                                            Text { visible: text !== ""; text: [att.fileSize, att.wavDocument ? "Send as document" : ""].filter(Boolean).join(" · "); color: t.text2; font.pixelSize: 11 }
+                                        }
                                         Icon {
                                             name: "x"; size: 14; tint: t.text3
                                             anchors.verticalCenter: parent.verticalCenter
@@ -2529,7 +2670,7 @@ ApplicationWindow {
                                     anchors.bottom: parent.bottom
                                     TextArea {
                                         id: composer
-                                        placeholderText: !root.loggedIn ? "Not connected"
+                                        placeholderText: root.offline ? "Offline · Write a draft…"
                                                          : root.attachments.length > 0 ? "Add a caption…" : "Message"
                                         placeholderTextColor: t.text3
                                         color: t.text
@@ -2827,7 +2968,8 @@ ApplicationWindow {
                                 Layout.preferredHeight: 46
                                 enabled: composer.text.trim() !== "" || root.attachments.length > 0
                                 hoverEnabled: true
-                                focusPolicy: Qt.NoFocus
+                                focusPolicy: Qt.TabFocus
+                                Accessible.name: root.editId !== "" ? "Save edit" : "Send message"
                                 onClicked: root.send()
                                 background: Rectangle {
                                     radius: 23
@@ -3796,6 +3938,46 @@ ApplicationWindow {
         MenuEntry {
             text: "Delete chat"; iconName: "trash"; destructive: true
             onTriggered: { deleteChatDialog.jid = chatMenu.jid; deleteChatDialog.open() }
+        }
+    }
+
+    Popup {
+        id: reviewSend
+        property var itemData: ({})
+        modal: true; anchors.centerIn: Overlay.overlay
+        width: Math.min(460, root.width - 40); padding: 20
+        background: Rectangle { radius: 14; color: t.raised; border.color: t.line }
+        contentItem: ColumnLayout {
+            spacing: 12
+            Text { text: reviewSend.itemData.File ? "Review attachment" : "Review message"; color: t.text; font.pixelSize: 17; font.bold: true }
+            Text {
+                Layout.fillWidth: true; visible: !!reviewSend.itemData.File
+                text: reviewSend.itemData.Label || ""; textFormat: Text.PlainText
+                elide: Text.ElideMiddle; color: t.text
+            }
+            Text {
+                Layout.fillWidth: true; text: reviewSend.itemData.Failure || ""
+                textFormat: Text.PlainText; wrapMode: Text.Wrap; maximumLineCount: 5; elide: Text.ElideRight
+                color: t.danger; font.pixelSize: 13
+            }
+            ScrollView {
+                Layout.fillWidth: true; Layout.preferredHeight: 110
+                TextArea {
+                    id: reviewText
+                    placeholderText: reviewSend.itemData.File ? "Add a caption…" : "Message"
+                    wrapMode: TextArea.Wrap; color: t.text; selectByMouse: true
+                    background: Rectangle { color: t.field; radius: 8; border.color: t.line }
+                }
+            }
+            RowLayout {
+                Button { text: "Discard"; flat: true; onClicked: { root.call("outbox", reviewSend.itemData.ID, "discard"); reviewSend.close() } }
+                Item { Layout.fillWidth: true }
+                Button { text: "Cancel"; flat: true; onClicked: reviewSend.close() }
+                Button {
+                    text: root.offline ? "Save changes" : "Retry"; enabled: !!reviewSend.itemData.File || reviewText.text.trim() !== ""
+                    onClicked: { root.call("outbox", reviewSend.itemData.ID, root.offline ? "save" : "edit", reviewText.text); reviewSend.close() }
+                }
+            }
         }
     }
 
@@ -5704,7 +5886,7 @@ ApplicationWindow {
                         Layout.preferredWidth: 46; Layout.preferredHeight: 46
                         hoverEnabled: true
                         focusPolicy: Qt.NoFocus
-                        enabled: root.attachments.length > 0 && root.loggedIn
+                        enabled: root.attachments.length > 0
                         opacity: enabled ? 1 : 0.5
                         ToolTip.visible: hovered
                         ToolTip.text: root.attachments.length > 1 ? "Send " + root.attachments.length + " files" : "Send"

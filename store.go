@@ -1207,6 +1207,22 @@ func (sc *ScopedStore) u(id string) string {
 	return raw
 }
 
+// A later copy can decrypt after the initial live delivery failed. Keep the
+// existing read state and avoid issuing a second notification.
+func (sc *ScopedStore) recoverEncrypted(m Msg) bool {
+	m = sc.prefixMsg(m)
+	sc.base.mu.Lock()
+	defer sc.base.mu.Unlock()
+	res, err := sc.base.db.Exec(`UPDATE messages SET text=?,kind=?,meta=?,quote_id=?,quote_sender=?,quote_text=?
+		WHERE chat=? AND id=? AND sender=? AND kind='decrypt-error' AND deleted=0`,
+		m.Text, m.Kind, marshalMeta(m.Meta), m.QuoteID, m.QuoteSender, m.QuoteText, m.Chat, m.ID, m.Sender)
+	if err != nil {
+		return false
+	}
+	n, _ := res.RowsAffected()
+	return n > 0
+}
+
 func (sc *ScopedStore) prefixMsg(m Msg) Msg {
 	m.Chat = sc.p(m.Chat)
 	if m.Sender != "" {

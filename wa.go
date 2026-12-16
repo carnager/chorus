@@ -1051,7 +1051,10 @@ func (w *WA) SendFile(chat, path, caption, quoteID string) error {
 		if err := w.send(chat, msg, local); err != nil || caption == "" {
 			return err
 		}
-		return w.SendText(chat, caption, "", false)
+		if err := w.SendText(chat, caption, "", false); err != nil {
+			return captionError{err}
+		}
+		return nil
 	default:
 		name := filepath.Base(path)
 		msg = &waE2E.Message{DocumentMessage: &waE2E.DocumentMessage{

@@ -68,6 +68,7 @@ type App struct {
 	bridge      *qt.QAbstractListModel
 
 	// main-thread state
+	outbox           []outgoing
 	current          string
 	limit            int
 	active           bool
@@ -143,7 +144,7 @@ func NewApp(qapp *qt.QApplication, ms *MsgStore, av *Avatars, em *EmojiDB, pm *P
 
 	qapp.OnApplicationStateChanged(func(s qt.ApplicationState) {
 		a.active = s == qt.ApplicationActive
-		if a.active && a.current != "" {
+		if a.readingLatest(a.current) {
 			if b := a.backendFor(a.current); b != nil {
 				b.MarkRead(a.current)
 			}
@@ -200,6 +201,7 @@ func NewApp(qapp *qt.QApplication, ms *MsgStore, av *Avatars, em *EmojiDB, pm *P
 		fatal(fmt.Errorf("failed to load QML UI (run with QT_FORCE_STDERR_LOGGING=1 for details)"))
 	}
 	a.root = roots[0]
+	a.outbox = restoreOutbox(ms.Setting("outbox"))
 	groups := append([]string{"Recent"}, em.Groups...)
 	a.root.SetProperty("emojiGroups", qt.NewQVariant15(groups))
 	a.setEmojis(em.Recent())
@@ -621,37 +623,20 @@ func (a *App) command(cmd, x, y, z string) {
 			a.dispatchSlash(chat, y, m)
 			return
 		}
-		b := a.backendFor(chat)
-		if b != nil {
-			a.async("Send", func() error { return b.SendText(chat, text, y, z != "nopreview") })
-		}
+		a.enqueue(outgoing{Chat: chat, Text: text, Reply: y, Preview: z != "nopreview"})
 	case "sendFile":
-		b := a.backendFor(chat)
-		if b == nil {
+		if chat == "" {
 			return
 		}
-		p := localPath(x)
 		edits := a.edits[x]
 		delete(a.edits, x)
-		a.Status("Sending " + filepath.Base(p) + "…")
-		a.async("Send", func() error {
-			if edits != "" {
-				e, err := parseEdits(edits)
-				if err != nil {
-					return err
-				}
-				if !e.empty() {
-					if p, err = renderEdits(p, e, a.cacheDir); err != nil {
-						return err
-					}
-				}
-			}
-			err := b.SendFile(chat, p, strings.TrimSpace(y), z)
-			if err == nil {
-				a.Status("")
-			}
-			return err
-		})
+		a.enqueue(outgoing{Chat: chat, Text: strings.TrimSpace(y), File: localPath(x), Reply: z, Edits: edits})
+	case "outbox":
+		a.outboxAction(x, y, strings.TrimSpace(z))
+	case "latest":
+		if x == chat && a.readingLatest(chat) {
+			a.markDirty(chat)
+		}
 	case "imageSkills":
 		b, _ := json.Marshal(map[string]any{"skills": listImageSkills(), "dir": imageSkillsDir(), "providers": imageProviders(),
 			"skill": a.store.Setting("imageSkill"), "provider": a.store.Setting("imageProvider")})
@@ -758,6 +743,25 @@ func (a *App) command(cmd, x, y, z string) {
 		} else {
 			a.edits[x] = y
 		}
+	case "attachmentSizes":
+		var paths []string
+		if json.Unmarshal([]byte(x), &paths) != nil {
+			return
+		}
+		go func() {
+			sizes := map[string]string{}
+			for _, p := range paths {
+				if f, err := os.Stat(localPath(p)); err == nil {
+					sizes[p] = humanSize(uint64(f.Size()))
+				}
+			}
+			data, _ := json.Marshal(sizes)
+			mainthread.Start(func() {
+				if a.root.Property("attachmentRequest").ToString() == x {
+					a.set("attachmentSizes", string(data))
+				}
+			})
+		}()
 	case "attachFrame":
 		go func() {
 			frame := a.previews.AttachmentFrame(a.cacheDir, localPath(x))
@@ -767,10 +771,8 @@ func (a *App) command(cmd, x, y, z string) {
 			mainthread.Start(func() { a.set("attachFrame", x+"\n"+frame) })
 		}()
 	case "edit":
-		if b := a.backendFor(chat); b != nil {
-			if t := strings.TrimSpace(y); t != "" {
-				a.async("Edit", func() error { return b.Edit(chat, x, t) })
-			}
+		if t := strings.TrimSpace(y); chat != "" && t != "" {
+			a.enqueue(outgoing{Chat: chat, Edit: x, Text: t})
 		}
 	case "delete":
 		if b := a.backendFor(chat); b != nil {
@@ -844,6 +846,12 @@ func (a *App) command(cmd, x, y, z string) {
 			a.async("Download", func() error {
 				p, err := b.DownloadMedia(chat, x)
 				if err != nil {
+					mainthread.Start(func() {
+						if a.current == chat {
+							a.set("audioFailure", "")
+							a.set("audioFailure", x)
+						}
+					})
 					return err
 				}
 				a.store.SetMedia(chat, x, p)
@@ -1393,10 +1401,8 @@ func (a *App) ProtoStatus(proto, text string) {
 	a.protoStatus[proto] = text
 	a.protoMu.Unlock()
 	a.refreshAccountsJSON()
-	if text != "" {
+	if text != "" && text != "Connected" && !strings.HasPrefix(text, "Syncing message history") {
 		a.Status(protoLabel(proto) + ": " + text)
-	} else {
-		a.Status("")
 	}
 }
 
@@ -1409,6 +1415,16 @@ func (a *App) PresenceChanged(chat string) { a.markDirty("~" + chat) }
 
 func (a *App) ChatRemoved(chat string) {
 	mainthread.Start(func() {
+		keep := a.outbox[:0]
+		for _, o := range a.outbox {
+			if o.Chat != chat {
+				keep = append(keep, o)
+			}
+		}
+		if len(keep) != len(a.outbox) {
+			a.outbox = keep
+			a.updateOutbox()
+		}
 		if _, ok := a.store.Chat(chat); !ok {
 			if a.current == chat {
 				a.closeChat()
@@ -1419,9 +1435,13 @@ func (a *App) ChatRemoved(chat string) {
 	})
 }
 
+func (a *App) readingLatest(chat string) bool {
+	return a.active && chat != "" && a.current == chat && a.root != nil && a.root.Property("readingLatest").ToBool()
+}
+
 func (a *App) Incoming(m Msg) {
 	mainthread.Start(func() {
-		if a.muteAll || (a.active && a.current == m.Chat) {
+		if a.muteAll || a.readingLatest(m.Chat) {
 			return
 		}
 		if c, ok := a.store.Chat(m.Chat); ok && c.Muted(time.Now().Unix()) {
@@ -1484,7 +1504,7 @@ func (a *App) flusher() {
 				a.contactsAt = time.Time{}
 			}
 			cur := a.current
-			if cur != "" && (d["*"] || d[cur]) && a.active {
+			if (d["*"] || d[cur]) && a.readingLatest(cur) {
 				if b := a.backendFor(cur); b != nil {
 					b.MarkRead(cur)
 				}
@@ -1574,6 +1594,13 @@ func (a *App) refreshChats() {
 		if b := a.backendFor(c.JID); b != nil {
 			if tt, ok := b.PresenceText(c.JID); ok {
 				preview, isTyping = tt, true
+			}
+		}
+		for _, o := range a.outbox {
+			if o.Chat == c.JID && o.Failure != "" {
+				preview = "⚠ Send failed · Retry in chat"
+				isTyping, hasDraft = false, false
+				break
 			}
 		}
 		return []any{c.JID, name, preview, shortTime(c.LastTS), c.Unread,
@@ -1726,6 +1753,7 @@ func (a *App) refreshHeader() {
 	a.set("currentInitials", initials(name))
 	a.set("currentColor", nameColor(a.current))
 	a.set("currentPinned", c.Pinned)
+	a.set("currentUnread", c.Unread)
 	a.set("currentArchived", c.Archived)
 	a.set("currentMuted", c.Muted(time.Now().Unix()))
 	a.set("currentProto", p)
@@ -1751,11 +1779,14 @@ func (a *App) openChat(jid string) {
 	c, _ := a.store.Chat(jid)
 	a.unreadAtOpen = c.Unread
 	a.set("currentJid", jid)
+	a.showOutbox()
 	a.refreshHeader()
-	if b := a.backendFor(jid); b != nil {
-		b.MarkRead(jid)
+	if a.readingLatest(jid) {
+		if b := a.backendFor(jid); b != nil {
+			b.MarkRead(jid)
+		}
+		a.notify.Clear(jid)
 	}
-	a.notify.Clear(jid)
 	a.msgs.Reset(nil, nil)
 	a.refreshMessages()
 	a.markDirty("")
