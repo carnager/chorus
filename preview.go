@@ -11,6 +11,7 @@ import (
 	"image/jpeg"
 	_ "image/png"
 	"mime"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -183,6 +184,45 @@ func extFor(mt string) string {
 	return ".bin"
 }
 
+// Use the same MIME and routing rules for the composer and the senders.
+// With no extension, only the first 512 bytes are needed to identify a file.
+func attachmentMIME(path string, data []byte) string {
+	if mt := mime.TypeByExtension(strings.ToLower(filepath.Ext(path))); mt != "" {
+		return mt
+	}
+	if data == nil {
+		if f, err := os.Open(path); err == nil {
+			defer f.Close()
+			var head [512]byte
+			n, _ := f.Read(head[:])
+			data = head[:n]
+		}
+	}
+	return http.DetectContentType(data)
+}
+
+func attachmentKind(protocol, base string) string {
+	switch base {
+	case "image/jpeg", "image/png", "image/webp":
+		return "image"
+	case "image/gif":
+		if protocol == ProtoSig {
+			return "image"
+		}
+	case "audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave":
+		if protocol == ProtoWA {
+			return "document"
+		}
+	}
+	if strings.HasPrefix(base, "video/") {
+		return "video"
+	}
+	if strings.HasPrefix(base, "audio/") {
+		return "audio"
+	}
+	return "document"
+}
+
 func kindLabel(kind string) string {
 	switch kind {
 	case "image":
@@ -345,11 +385,14 @@ func previewPath(local string) string { return local + ".preview.jpg" }
 
 func (pv *Previews) Get(local, typ string, done func()) string {
 	switch typ {
-	case "pdf", "video":
+	case "pdf", "video", "waveform":
 	default:
 		return ""
 	}
 	out := previewPath(local)
+	if typ == "waveform" {
+		out = local + ".waveform.png"
+	}
 	if st, err := os.Stat(out); err == nil {
 		if st.Size() == 0 {
 			return ""
@@ -413,6 +456,11 @@ func makePreview(in, typ, out string) bool {
 		}
 		cmd = exec.CommandContext(ctx, "pdftoppm", "-jpeg", "-f", "1", "-l", "1", "-singlefile", "-scale-to", "720", in, tmp)
 		tmp += ".jpg"
+	case "waveform":
+		tmp += ".png"
+		cmd = exec.CommandContext(ctx, "ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-protocol_whitelist", "file,pipe", "-i", in,
+			"-filter_complex", "[0:a:0]aformat=channel_layouts=mono,aresample=8000,showwavespic=s=400x48:colors=0x8977f5:scale=sqrt:draw=full",
+			"-frames:v", "1", tmp)
 	case "video":
 		if _, err := exec.LookPath("ffmpeg"); err != nil {
 			return false

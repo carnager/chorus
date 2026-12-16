@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
+	"sort"
 
 	"github.com/google/uuid"
 	"github.com/mappu/miqt/qt6/mainthread"
@@ -14,12 +16,12 @@ import (
 // always explicit, since a disconnected client may have sent the message.
 type outgoing struct {
 	ID, Chat, Account, Text, File, Edits, Reply, Edit, Failure string
-	Preview                                                    bool
+	Preview, AsFile                                            bool
 }
 
 type captionError struct{ error }
 
-func (o outgoing) send(b Backend, cache string) (err error) {
+func (o outgoing) send(ctx context.Context, b Backend, cache string) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("Send interrupted (%v)", r)
@@ -50,7 +52,10 @@ func (o outgoing) send(b Backend, cache string) (err error) {
 			}
 		}
 	}
-	return b.SendFile(o.Chat, path, o.Text, o.Reply)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return b.SendFile(ctx, o.Chat, path, o.Text, o.Reply, o.AsFile)
 }
 
 func restoreOutbox(raw string) []outgoing {
@@ -76,7 +81,8 @@ func (a *App) updateOutbox() {
 func (a *App) showOutbox() {
 	type entry struct {
 		ID, Label, Text, Failure string
-		File                     bool
+		File, Download           bool
+		MsgID, Command, Kind     string
 	}
 	items := []entry{}
 	for _, o := range a.outbox {
@@ -89,8 +95,22 @@ func (a *App) showOutbox() {
 		} else if o.Edit != "" {
 			label = "Edit · " + label
 		}
-		items = append(items, entry{o.ID, label, o.Text, o.Failure, o.File != ""})
+		items = append(items, entry{ID: o.ID, Label: label, Text: o.Text, Failure: o.Failure, File: o.File != ""})
 	}
+	var downloads []entry
+	for key, tr := range a.transfers {
+		if tr.chat == a.current && tr.command != "" {
+			downloads = append(downloads, entry{ID: key, Label: tr.label, Download: true, MsgID: tr.id, Command: tr.command, Kind: tr.kind})
+		}
+	}
+	for key, f := range a.failedDownloads {
+		if f.chat == a.current {
+			downloads = append(downloads, entry{ID: key, Label: f.label, Download: true, Failure: f.reason, MsgID: f.id, Command: f.cmd, Kind: f.kind})
+		}
+	}
+	sort.Slice(downloads, func(i, j int) bool { return downloads[i].ID < downloads[j].ID })
+	items = append(items, downloads...)
+	a.showProgress()
 	data, _ := json.Marshal(items)
 	a.set("outboxJSON", string(data))
 }
@@ -105,11 +125,22 @@ func (a *App) enqueue(o outgoing) {
 }
 
 func (a *App) startSend(o outgoing) {
+	ctx := context.Background()
+	if o.File != "" {
+		ctx = a.beginTransfer(o.Chat, o.ID, o.ID, "")
+	}
 	a.updateOutbox()
 	b := a.backendFor(o.Chat)
 	go func() {
-		err := o.send(b, a.cacheDir)
+		err := o.send(ctx, b, a.cacheDir)
 		mainthread.Start(func() {
+			if tr := a.transfers[o.ID]; tr != nil {
+				if tr.cancelled {
+					err = errors.New("Upload cancelled")
+				}
+				tr.cancel()
+				delete(a.transfers, o.ID)
+			}
 			for i, item := range a.outbox {
 				if item.ID != o.ID {
 					continue
@@ -118,11 +149,11 @@ func (a *App) startSend(o outgoing) {
 					a.outbox = append(a.outbox[:i], a.outbox[i+1:]...)
 				} else {
 					a.outbox[i].Failure = err.Error()
-					// WhatsApp audio captions are separate messages. Never resend the audio.
+					// Some captions are separate messages. Never resend the attachment.
 					var caption captionError
 					if errors.As(err, &caption) {
 						a.outbox[i].File, a.outbox[i].Edits, a.outbox[i].Reply = "", "", ""
-						a.outbox[i].Failure = "Audio sent. Caption failed. " + err.Error()
+						a.outbox[i].Failure = "File sent. Caption failed. " + err.Error()
 					}
 				}
 				a.updateOutbox()

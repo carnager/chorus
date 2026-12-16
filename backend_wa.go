@@ -62,8 +62,8 @@ func (b *WABackend) AccountLabel() string {
 func (b *WABackend) SendText(chat, text, replyToID string, withPreview bool) error {
 	return b.wa.SendText(b.raw(chat), text, replyToID, withPreview)
 }
-func (b *WABackend) SendFile(chat, path, caption, replyToID string) error {
-	return b.wa.SendFile(b.raw(chat), path, caption, replyToID)
+func (b *WABackend) SendFile(ctx context.Context, chat, path, caption, replyToID string, asFile bool) error {
+	return b.wa.SendFile(ctx, b.raw(chat), path, caption, replyToID, asFile)
 }
 func (b *WABackend) Edit(chat, id, newText string) error { return b.wa.Edit(b.raw(chat), id, newText) }
 func (b *WABackend) Revoke(chat, id string) error        { return b.wa.Revoke(b.raw(chat), id) }
@@ -78,8 +78,8 @@ func (b *WABackend) Forward(srcChat, id string, dsts []string) error {
 	return b.wa.Forward(b.raw(srcChat), id, rawDsts)
 }
 
-func (b *WABackend) DownloadMedia(chat, id string) (string, error) {
-	return b.wa.DownloadMedia(b.raw(chat), id)
+func (b *WABackend) DownloadMedia(ctx context.Context, chat, id string) (string, error) {
+	return b.wa.DownloadMedia(ctx, b.raw(chat), id)
 }
 func (b *WABackend) AutoDownload(chat, id string) { b.wa.AutoDownload(b.raw(chat), id) }
 func (b *WABackend) MediaInfo(chat, id string) (MediaInfo, bool) {

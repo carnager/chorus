@@ -21,6 +21,19 @@ ApplicationWindow {
     property int currentUnread: 0
     property string audioFailure: ""
     property string outboxJSON: "[]"
+    property string transferJSON: "{}"
+    readonly property var transfers: JSON.parse(transferJSON)
+    property bool sendAsFile: false
+    onSendAsFileChanged: draftTimer.restart()
+    readonly property bool canSendAsFile: currentProto === "wa" || currentProto === "sig"
+    function attachmentMode(url) {
+        if (currentProto === "xmpp") return "Original file"
+        if (sendAsFile) return "Document"
+        var info = attachmentSizeMap[url]
+        if (!info) return "File"
+        var kind = currentProto === "wa" ? info.WA : info.Signal
+        return ({image: "Photo", video: "Video", audio: "Audio", document: "Document"})[kind] || "File"
+    }
     readonly property bool readingLatest: msgList.atBottom && !settingsOpen && !viewer.opened && !editor.opened && !reviewSend.opened
     onReadingLatestChanged: if (readingLatest && currentJid !== "") call("latest", currentJid)
     readonly property var currentAccount: accountsList.find(a => a.id === currentProto) || null
@@ -197,7 +210,7 @@ ApplicationWindow {
     readonly property string attachmentRequest: JSON.stringify(attachments)
     onAttachmentRequestChanged: if (attachments.length) call("attachmentSizes", attachmentRequest)
     onAttachmentsChanged: {
-        if (attachments.length === 0 && editor.opened) editor.close()
+        if (attachments.length === 0) { sendAsFile = false; if (editor.opened) editor.close() }
         draftTimer.restart()
     }
     // link preview for the message being typed
@@ -695,7 +708,7 @@ ApplicationWindow {
         if (editId !== "") return null   // editing a sent message is not a draft
         var files = attachments.slice()
         if (composer.text.trim() === "" && replyId === "" && files.length === 0) return ""
-        return JSON.stringify({text: composer.text, files: files,
+        return JSON.stringify({text: composer.text, files: files, asFile: sendAsFile,
                                reply: replyId === "" ? null : {id: replyId, name: replyName, text: replyText, thumb: replyThumb, video: replyVideo}})
     }
     function saveDraft(jid) {
@@ -715,7 +728,7 @@ ApplicationWindow {
         composer.text = d.text || ""
         composer.cursorPosition = composer.text.length
         if (d.reply) { replyId = d.reply.id; replyName = d.reply.name; replyText = d.reply.text; replyThumb = d.reply.thumb; replyVideo = d.reply.video }
-        if (d.files && d.files.length > 0) attachments = d.files
+        if (d.files && d.files.length > 0) { attachments = d.files; sendAsFile = !!d.asFile }
     }
     // saves shortly after typing stops, so a crash loses little
     Timer { id: draftTimer; interval: 700; onTriggered: if (root.draftJid !== "" && root.draftJid === root.currentJid) root.saveDraft(root.draftJid) }
@@ -809,11 +822,11 @@ ApplicationWindow {
             // the caption goes on the first file that can carry one (audio can't)
             var c = 0
             while (c < attachments.length - 1 && fileIcon(attachments[c]) === "music") {
-                if (currentProto === "wa" && attachments[c].toLowerCase().endsWith(".wav")) break
+                if (attachmentMode(attachments[c]) === "Document") break
                 c++
             }
             for (var i = 0; i < attachments.length; i++)
-                call("sendFile", attachments[i], i === c ? text : "", i === 0 ? replyId : "")
+                call(canSendAsFile && sendAsFile ? "sendDocument" : "sendFile", attachments[i], i === c ? text : "", i === 0 ? replyId : "")
             attachments = []
         } else if (text !== "") {
             call("send", text, replyId, linkUrl !== "" && linkUrl === linkDismissed ? "nopreview" : "")
@@ -1860,7 +1873,12 @@ ApplicationWindow {
                                                 onErrorOccurred: { audio.wantPlay = false; audio.failed = true }
                                                 source: audio.visible && msg.media !== "" && !msg.media.endsWith("_thumb.jpg") ? msg.media : ""
                                                 audioOutput: AudioOutput {}
-                                                onSourceChanged: if (audio.wantPlay && source != "") { audio.wantPlay = false; play() }
+                                                onSourceChanged: {
+                                                    if (source == "") return
+                                                    if (msg.preview === "") root.call("waveform", msg.msgId)
+                                                    if (audio.wantPlay) { audio.wantPlay = false; play() }
+                                                    audio.failed = false
+                                                }
                                             }
                                             AbstractButton {
                                                 id: playBtn
@@ -1892,17 +1910,29 @@ ApplicationWindow {
                                                 Slider {
                                                     id: seek
                                                     width: 200
-                                                    height: 22
+                                                    height: 28
                                                     from: 0
                                                     to: Math.max(1, player.duration)
                                                     value: player.position
                                                     enabled: player.source != ""
                                                     onMoved: player.position = value
-                                                    background: Rectangle {
-                                                        x: seek.leftPadding; y: seek.topPadding + seek.availableHeight / 2 - 2
-                                                        width: seek.availableWidth; height: 4; radius: 2
-                                                        color: msg.fromMe && !msg.page ? Qt.rgba(1, 1, 1, 0.18) : t.line
-                                                        Rectangle { width: seek.visualPosition * parent.width; height: 4; radius: 2; color: t.accent }
+                                                    background: Item {
+                                                        x: seek.leftPadding; width: seek.availableWidth; height: seek.height
+                                                        Image {
+                                                            id: wave
+                                                            anchors.fill: parent; source: audio.visible ? msg.preview : ""
+                                                            opacity: 0.5
+                                                        }
+                                                        Item {
+                                                            width: seek.visualPosition * parent.width; height: parent.height; clip: true
+                                                            Image { width: wave.width; height: wave.height; source: wave.source }
+                                                        }
+                                                        Rectangle {
+                                                            visible: wave.status !== Image.Ready
+                                                            anchors.verticalCenter: parent.verticalCenter
+                                                            width: parent.width; height: 4; radius: 2; color: t.line
+                                                            Rectangle { width: seek.visualPosition * parent.width; height: 4; radius: 2; color: t.accent }
+                                                        }
                                                     }
                                                     handle: Rectangle {
                                                         x: seek.leftPadding + seek.visualPosition * (seek.availableWidth - 12)
@@ -1914,11 +1944,17 @@ ApplicationWindow {
                                                 Row {
                                                     spacing: 5
                                                     leftPadding: 4
+                                                    AbstractButton {
+                                                        visible: player.duration > 0 && !audio.failed
+                                                        implicitWidth: 40; implicitHeight: 20
+                                                        Accessible.name: "Playback speed " + player.playbackRate
+                                                        onClicked: player.playbackRate = player.playbackRate >= 2 ? 1 : player.playbackRate + 0.5
+                                                        background: Rectangle { radius: 8; color: t.accentSoft }
+                                                        contentItem: Text { text: player.playbackRate + "×"; color: t.accent; font.pixelSize: 12; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                                    }
                                                     Icon { name: "mic"; size: 12; tint: t.text3; visible: msg.kind === "voice"; anchors.verticalCenter: parent.verticalCenter }
                                                     Text {
-                                                        text: audio.failed ? "Failed · Tap to retry" : player.playbackState !== MediaPlayer.StoppedState
-                                                              ? Math.floor(player.position / 60000) + ":" + ("0" + Math.floor(player.position / 1000) % 60).slice(-2)
-                                                              : msg.duration
+                                                        text: audio.failed ? "Tap to retry" : player.duration > 0 ? root.clock(player.position) + " / " + root.clock(player.duration) : msg.duration
                                                         color: t.text3
                                                         font.pixelSize: 11
                                                     }
@@ -2337,40 +2373,64 @@ ApplicationWindow {
                         id: pending
                         required property var modelData
                         readonly property bool failed: modelData.Failure !== ""
+                        readonly property var progress: root.transfers[modelData.ID] || null
+                        readonly property bool cancelled: failed && modelData.Failure.endsWith(" cancelled")
+                        readonly property string stage: cancelled ? "Cancelled" : failed ? (modelData.Download ? "Download failed" : "Send failed") : progress ? progress.Stage : "Sending"
                         width: ListView.view.width; height: 62
                         color: t.panel
-                        Rectangle { width: 3; height: parent.height; color: pending.failed ? t.danger : t.accent }
+                        Rectangle { width: 3; height: parent.height; color: pending.cancelled ? t.text3 : pending.failed ? t.danger : t.accent }
                         Rectangle { width: parent.width; height: 1; color: t.line }
+                        Rectangle {
+                            anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                            visible: !!pending.progress && pending.progress.Fraction >= 0
+                            height: 3; color: t.line
+                            Rectangle { height: parent.height; width: parent.width * (pending.progress ? Math.max(0,pending.progress.Fraction) : 0); color: t.accent }
+                        }
                         RowLayout {
                             anchors.fill: parent; anchors.leftMargin: 14; anchors.rightMargin: 12
                             spacing: 8
-                            BusyIndicator { visible: running; running: !pending.failed; Layout.preferredWidth: 24; Layout.preferredHeight: 24 }
+                            BusyIndicator { visible: running; running: !pending.failed && (!pending.progress || pending.progress.Fraction < 0); Layout.preferredWidth: 24; Layout.preferredHeight: 24 }
                             ColumnLayout {
                                 Layout.fillWidth: true; spacing: 3
                                 Text {
                                     Layout.fillWidth: true
-                                    text: (pending.failed ? "Send failed  ·  " : "Sending  ·  ") + pending.modelData.Label
+                                    text: pending.stage + "  ·  " + pending.modelData.Label
                                     textFormat: Text.PlainText; elide: Text.ElideRight
-                                    color: pending.failed ? t.danger : t.text
+                                    color: pending.failed && !pending.cancelled ? t.danger : t.text
                                     font.pixelSize: 13; font.weight: Font.DemiBold
                                 }
                                 Text {
                                     Layout.fillWidth: true
-                                    visible: pending.failed
-                                    text: pending.modelData.Failure
+                                    visible: text !== ""
+                                    text: pending.cancelled ? "" : pending.failed ? pending.modelData.Failure : pending.progress ? pending.progress.Size : ""
                                     textFormat: Text.PlainText; elide: Text.ElideRight
                                     color: t.text2; font.pixelSize: 12
                                 }
                             }
                             Button {
-                                visible: pending.failed; text: "Review"; flat: true; implicitWidth: 74
+                                visible: !!pending.progress && pending.progress.Cancel
+                                text: "Cancel"; flat: true; implicitWidth: 76
+                                onClicked: root.call("cancelTransfer",pending.modelData.ID)
+                            }
+                            Button {
+                                visible: pending.failed && pending.modelData.Download
+                                text: "Dismiss"; flat: true; implicitWidth: 80
+                                onClicked: root.call("downloadAction",pending.modelData.ID,"discard")
+                            }
+                            Button {
+                                visible: pending.failed && !pending.modelData.Download; text: "Review"; flat: true; implicitWidth: 74
                                 onClicked: { reviewSend.itemData = pending.modelData; reviewText.text = pending.modelData.Text; reviewSend.open() }
                             }
                             Button {
                                 visible: pending.failed; text: "Retry"; implicitWidth: 68
-                                enabled: !root.offline
+                                enabled: pending.modelData.Download || !root.offline
                                 opacity: enabled ? 1 : 0.45
-                                onClicked: root.call("outbox", pending.modelData.ID, "retry")
+                                onClicked: {
+                                    var item = pending.modelData
+                                    if (!item.Download) root.call("outbox", item.ID, "retry")
+                                    else if (item.Command === "view") viewer.show(item.MsgID, item.Kind, "", item.Label)
+                                    else root.call("downloadAction", item.ID, "retry")
+                                }
                             }
                         }
                     }
@@ -2512,6 +2572,13 @@ ApplicationWindow {
                             }
                         }
 
+                        CheckBox {
+                            visible: root.canSendAsFile && root.attachments.length > 0
+                            checked: root.sendAsFile
+                            text: root.attachments.length > 1 ? "Send as files" : "Send as file"
+                            onClicked: root.sendAsFile = checked
+                        }
+
                         // pending attachments
                         Flow {
                             Layout.fillWidth: true
@@ -2524,8 +2591,8 @@ ApplicationWindow {
                                     required property string modelData
                                     required property int index
                                     readonly property string type: root.fileIcon(modelData)
-                                    readonly property string fileSize: root.attachmentSizeMap[modelData] || ""
-                                    readonly property bool wavDocument: root.currentProto === "wa" && /\.wav$/i.test(modelData)
+                                    readonly property string fileSize: (root.attachmentSizeMap[modelData] || {}).Size || ""
+                                    readonly property string mode: root.attachmentMode(modelData)
                                     readonly property string frame: root.attachFrames[modelData] === undefined ? "" : root.attachFrames[modelData]
                                     // pictures and videos get a real preview; anything
                                     // that can't be shown stays a file chip
@@ -2572,7 +2639,9 @@ ApplicationWindow {
                                         Text {
                                             anchors.fill: parent; anchors.leftMargin: 6; anchors.rightMargin: 6
                                             verticalAlignment: Text.AlignVCenter
-                                            text: root.fileName(att.modelData) + (att.fileSize ? " · " + att.fileSize : "")
+                                            text: att.mode + (att.fileSize ? " · " + att.fileSize : "")
+                                            ToolTip.visible: tileHover.hovered; ToolTip.text: root.fileName(att.modelData)
+                                            HoverHandler { id: tileHover }
                                             color: "white"; font.pixelSize: 11
                                             elide: Text.ElideMiddle; textFormat: Text.PlainText
                                         }
@@ -2605,7 +2674,7 @@ ApplicationWindow {
                                         Column {
                                             anchors.verticalCenter: parent.verticalCenter
                                             Text { text: root.fileName(att.modelData); textFormat: Text.PlainText; color: t.text; font.pixelSize: 13; elide: Text.ElideMiddle; width: Math.min(implicitWidth, 260) }
-                                            Text { visible: text !== ""; text: [att.fileSize, att.wavDocument ? "Send as document" : ""].filter(Boolean).join(" · "); color: t.text2; font.pixelSize: 11 }
+                                            Text { visible: text !== ""; text: [att.fileSize, att.mode].filter(Boolean).join(" · "); color: t.text2; font.pixelSize: 11 }
                                         }
                                         Icon {
                                             name: "x"; size: 14; tint: t.text3
@@ -3524,13 +3593,15 @@ ApplicationWindow {
         property bool failed: false
         property real zoom: 1
         readonly property bool loading: src === "" && !failed
+        readonly property string transferKey: "download:" + root.currentJid + "\n" + msgId
+        readonly property var progress: root.transfers[transferKey] || null
         readonly property int pos: indexOf(msgId)
 
         function show(id, k, th, n) {
             msgId = id; kind = k; thumb = th; name = n
             src = ""; failed = false; resetZoom()
             if (!opened) open()
-            root.call("view", id)
+            root.call("view", id, k)
         }
         // opened from the info panel: arrows walk the media history
         property bool gallery: false
@@ -3652,11 +3723,29 @@ ApplicationWindow {
                 }
                 // nothing to show yet: big spinner; a thumbnail is up: small one in the bar
                 BusyIndicator { anchors.centerIn: parent; running: viewer.loading && vimg.status !== Image.Ready; visible: running }
-                Text {
-                    anchors.centerIn: parent
-                    visible: viewer.failed
-                    text: "Couldn't load this file"
-                    color: "white"; font.pixelSize: 15
+                Rectangle {
+                    visible: viewer.failed || (viewer.loading && !!viewer.progress)
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.bottom: parent.bottom; anchors.bottomMargin: 76
+                    width: viewerProgress.implicitWidth + 32; height: 54
+                    color: "#de17191f"; radius: 12
+                    Row {
+                        id: viewerProgress
+                        anchors.centerIn: parent; spacing: 14
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: viewer.failed ? "File unavailable" : viewer.progress ? (viewer.progress.Size || viewer.progress.Stage) : ""
+                            color: "white"; font.pixelSize: 14
+                        }
+                        Button {
+                            text: viewer.failed ? "Retry" : "Cancel"
+                            visible: viewer.failed || (!!viewer.progress && viewer.progress.Cancel)
+                            onClicked: {
+                                if (viewer.failed) viewer.show(viewer.msgId,viewer.kind,viewer.thumb,viewer.name)
+                                else root.call("cancelTransfer",viewer.transferKey)
+                            }
+                        }
+                    }
                 }
             }
 
@@ -5880,6 +5969,13 @@ ApplicationWindow {
                                 if (event.matches(StandardKey.Paste) && root.pasteAttachments()) event.accepted = true
                             }
                         }
+                    }
+                    CheckBox {
+                        visible: root.canSendAsFile
+                        checked: root.sendAsFile
+                        text: root.attachments.length > 1 ? "Send as files" : "Send as file"
+                        palette.windowText: editor.ink
+                        onClicked: root.sendAsFile = checked
                     }
                     AbstractButton {
                         id: edSend

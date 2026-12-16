@@ -69,6 +69,8 @@ type App struct {
 
 	// main-thread state
 	outbox           []outgoing
+	transfers        map[string]*transfer
+	failedDownloads  map[string]downloadFailure
 	current          string
 	limit            int
 	active           bool
@@ -317,16 +319,11 @@ func (a *App) set(name string, v any) {
 	a.root.SetProperty(name, qv)
 }
 
-func (a *App) withMedia(chat, id string, f func(path string)) {
-	a.Status("Downloading…")
-	a.async("Download", func() error {
-		p, err := a.mediaFile(chat, id)
-		if err != nil {
-			return err
+func (a *App) withMedia(chat, id, cmd string, f func(path string)) {
+	a.download(chat, id, cmd, "", func(path string) {
+		if path != "" {
+			f(path)
 		}
-		a.Status("")
-		mainthread.Start(func() { f(p) })
-		return nil
 	})
 }
 
@@ -449,7 +446,7 @@ func (a *App) dispatchSlash(chat, replyTo string, m *SlashMatch) {
 				if t.Cover != "" {
 					if banner, err := renderBanner(t, filepath.Join(a.cacheDir, "nowplaying")); err == nil {
 						defer os.Remove(banner)
-						return b.SendFile(chat, banner, "", replyTo)
+						return b.SendFile(context.Background(), chat, banner, "", replyTo, false)
 					}
 				}
 				return b.SendText(chat, t.Text(), replyTo, false)
@@ -495,7 +492,7 @@ func (a *App) dispatchSlash(chat, replyTo string, m *SlashMatch) {
 					cap = res.Text
 				}
 			}
-			if err := b.SendFile(chat, f, cap, replyTo); err != nil {
+			if err := b.SendFile(context.Background(), chat, f, cap, replyTo, false); err != nil {
 				return err
 			}
 		}
@@ -624,13 +621,13 @@ func (a *App) command(cmd, x, y, z string) {
 			return
 		}
 		a.enqueue(outgoing{Chat: chat, Text: text, Reply: y, Preview: z != "nopreview"})
-	case "sendFile":
+	case "sendFile", "sendDocument":
 		if chat == "" {
 			return
 		}
 		edits := a.edits[x]
 		delete(a.edits, x)
-		a.enqueue(outgoing{Chat: chat, Text: strings.TrimSpace(y), File: localPath(x), Reply: z, Edits: edits})
+		a.enqueue(outgoing{Chat: chat, Text: strings.TrimSpace(y), File: localPath(x), AsFile: cmd == "sendDocument", Reply: z, Edits: edits})
 	case "outbox":
 		a.outboxAction(x, y, strings.TrimSpace(z))
 	case "latest":
@@ -749,10 +746,12 @@ func (a *App) command(cmd, x, y, z string) {
 			return
 		}
 		go func() {
-			sizes := map[string]string{}
+			type description struct{ Size, WA, Signal string }
+			sizes := map[string]description{}
 			for _, p := range paths {
-				if f, err := os.Stat(localPath(p)); err == nil {
-					sizes[p] = humanSize(uint64(f.Size()))
+				if f, err := os.Stat(localPath(p)); err == nil && f.Mode().IsRegular() {
+					base, _, _ := strings.Cut(attachmentMIME(localPath(p), nil), ";")
+					sizes[p] = description{humanSize(uint64(f.Size())), attachmentKind(ProtoWA, base), attachmentKind(ProtoSig, base)}
 				}
 			}
 			data, _ := json.Marshal(sizes)
@@ -795,9 +794,9 @@ func (a *App) command(cmd, x, y, z string) {
 			go b.RequestOlder(chat)
 		}
 	case "openMedia":
-		a.withMedia(chat, x, func(p string) { qt.QDesktopServices_OpenUrl(qt.QUrl_FromLocalFile(p)) })
+		a.withMedia(chat, x, cmd, func(p string) { qt.QDesktopServices_OpenUrl(qt.QUrl_FromLocalFile(p)) })
 	case "openWith":
-		a.withMedia(chat, x, func(p string) {
+		a.withMedia(chat, x, cmd, func(p string) {
 			if a.portal == nil {
 				qt.QDesktopServices_OpenUrl(qt.QUrl_FromLocalFile(p))
 				return
@@ -808,22 +807,36 @@ func (a *App) command(cmd, x, y, z string) {
 				}
 			}()
 		})
+	case "cancelTransfer":
+		if tr := a.transfers[x]; tr != nil && tr.chat == chat {
+			tr.stop()
+			a.showProgress()
+		}
+	case "downloadAction":
+		if f, ok := a.failedDownloads[x]; ok && f.chat == chat {
+			delete(a.failedDownloads, x)
+			a.showOutbox()
+			if y == "retry" {
+				a.command(f.cmd, f.id, "", "")
+			}
+		}
 	case "view":
 		id := x
-		a.async("Download", func() error {
-			p, err := a.mediaFile(chat, id)
-			if err != nil {
-				mainthread.Start(func() { a.set("viewerReady", ""); a.set("viewerReady", id+"\n") })
-				return err
-			}
-			if !strings.HasPrefix(id, "avatar:") {
+		a.download(chat, id, cmd, y, func(p string) {
+			if p != "" && !strings.HasPrefix(id, "avatar:") {
 				if m, ok := a.store.Message(chat, id); ok && (m.Media == "" || strings.HasSuffix(m.Media, "_thumb.jpg")) && m.Kind != "viewonce" {
 					a.store.SetMedia(chat, id, p)
 					a.markDirty(chat)
 				}
 			}
-			mainthread.Start(func() { a.set("viewerReady", ""); a.set("viewerReady", id+"\n"+qt.QUrl_FromLocalFile(p).ToString()) })
-			return nil
+			if a.current == chat {
+				url := ""
+				if p != "" {
+					url = qt.QUrl_FromLocalFile(p).ToString()
+				}
+				a.set("viewerReady", "")
+				a.set("viewerReady", id+"\n"+url)
+			}
 		})
 	case "pickFiles":
 		if a.portal == nil {
@@ -841,49 +854,46 @@ func (a *App) command(cmd, x, y, z string) {
 				})
 			}
 		}()
+	case "waveform":
+		if m, ok := a.store.Message(chat, x); ok && (m.Kind == "voice" || m.Kind == "audio") && m.Media != "" && !m.Deleted {
+			a.previews.Get(m.Media, "waveform", func() { a.markDirty(chat) })
+		}
 	case "loadAudio":
-		if b := a.backendFor(chat); b != nil {
-			a.async("Download", func() error {
-				p, err := b.DownloadMedia(chat, x)
-				if err != nil {
-					mainthread.Start(func() {
-						if a.current == chat {
-							a.set("audioFailure", "")
-							a.set("audioFailure", x)
-						}
-					})
+		a.download(chat, x, cmd, "", func(p string) {
+			if p == "" {
+				if a.current == chat {
+					a.set("audioFailure", "")
+					a.set("audioFailure", x)
+				}
+				return
+			}
+			a.store.SetMedia(chat, x, p)
+			a.markDirty(chat)
+		})
+	case "save":
+		a.withMedia(chat, x, cmd, func(p string) {
+			a.async("Save", func() error {
+				var err error
+				name := a.saveName(x, p)
+				dir := qt.QStandardPaths_WritableLocation(qt.QStandardPaths__DownloadLocation)
+				var dst string
+				if a.portal != nil {
+					dst, err = a.portal.SaveFile("Save file", name, dir)
+					if err == errCancelled {
+						return nil
+					}
+					if err != nil {
+						return err
+					}
+				} else {
+					dst = uniquePath(filepath.Join(dir, name))
+				}
+				if err := copyFile(p, dst); err != nil {
 					return err
 				}
-				a.store.SetMedia(chat, x, p)
-				a.markDirty(chat)
+				a.Status("Saved to " + dst)
 				return nil
 			})
-		}
-	case "save":
-		a.async("Save", func() error {
-			p, err := a.mediaFile(chat, x)
-			if err != nil {
-				return err
-			}
-			name := a.saveName(x, p)
-			dir := qt.QStandardPaths_WritableLocation(qt.QStandardPaths__DownloadLocation)
-			var dst string
-			if a.portal != nil {
-				dst, err = a.portal.SaveFile("Save file", name, dir)
-				if err == errCancelled {
-					return nil
-				}
-				if err != nil {
-					return err
-				}
-			} else {
-				dst = uniquePath(filepath.Join(dir, name))
-			}
-			if err := copyFile(p, dst); err != nil {
-				return err
-			}
-			a.Status("Saved to " + dst)
-			return nil
 		})
 	case "linkPreview":
 		u := x
@@ -910,7 +920,7 @@ func (a *App) command(cmd, x, y, z string) {
 			mainthread.Start(func() { show(lp) })
 		}()
 	case "copyImage":
-		a.withMedia(chat, x, func(p string) {
+		a.withMedia(chat, x, cmd, func(p string) {
 			img := qt.NewQImage8(p)
 			if img.IsNull() {
 				a.Status("Couldn't read this image")
@@ -1093,7 +1103,7 @@ func (a *App) forwardCrossProtocol(srcChat, id string, dsts []string) error {
 	var mediaFile string
 	if m.Kind != "" {
 		if b := a.backendFor(srcChat); b != nil {
-			if p, err := b.DownloadMedia(srcChat, id); err == nil {
+			if p, err := b.DownloadMedia(context.Background(), srcChat, id); err == nil {
 				mediaFile = p
 			}
 		}
@@ -1104,7 +1114,7 @@ func (a *App) forwardCrossProtocol(srcChat, id string, dsts []string) error {
 			continue
 		}
 		if mediaFile != "" {
-			if err := dstB.SendFile(d, mediaFile, m.Text, ""); err != nil {
+			if err := dstB.SendFile(context.Background(), d, mediaFile, m.Text, "", false); err != nil {
 				return err
 			}
 		} else if m.Text != "" {
@@ -1415,6 +1425,17 @@ func (a *App) PresenceChanged(chat string) { a.markDirty("~" + chat) }
 
 func (a *App) ChatRemoved(chat string) {
 	mainthread.Start(func() {
+		for key, tr := range a.transfers {
+			if tr.chat == chat {
+				tr.stop()
+				delete(a.transfers, key)
+			}
+		}
+		for key, f := range a.failedDownloads {
+			if f.chat == chat {
+				delete(a.failedDownloads, key)
+			}
+		}
 		keep := a.outbox[:0]
 		for _, o := range a.outbox {
 			if o.Chat != chat {
@@ -1500,6 +1521,12 @@ func (a *App) flusher() {
 		a.dirtyCur = map[string]bool{}
 		a.dirtyMu.Unlock()
 		mainthread.Wait(func() {
+			if d["*progress"] {
+				a.showProgress()
+				if len(d) == 1 {
+					return
+				}
+			}
 			if d["*contacts"] {
 				a.contactsAt = time.Time{}
 			}
@@ -1599,6 +1626,9 @@ func (a *App) refreshChats() {
 		for _, o := range a.outbox {
 			if o.Chat == c.JID && o.Failure != "" {
 				preview = "⚠ Send failed · Retry in chat"
+				if o.Failure == "Upload cancelled" {
+					preview = "Upload cancelled · Review in chat"
+				}
 				isTyping, hasDraft = false, false
 				break
 			}
@@ -1952,6 +1982,9 @@ func (a *App) refreshMessages() {
 		duration := ""
 		switch kind {
 		case "voice", "audio":
+			if m.Media != "" && !m.Deleted && !fileEmpty(m.Media+".waveform.png") {
+				preview = qt.QUrl_FromLocalFile(m.Media + ".waveform.png").ToString()
+			}
 			if mm := durRe.FindStringSubmatch(text); mm != nil {
 				var s int
 				fmt.Sscan(mm[1], &s)

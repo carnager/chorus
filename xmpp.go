@@ -114,7 +114,7 @@ func NewXMPP(dataDir, cacheDir string, store *ScopedStore, ui UI) (*XMPP, error)
 		lastTyping: map[string]time.Time{},
 		dlBusy:     map[string]bool{},
 		dlSem:      make(chan struct{}, 3),
-		httpClient: &http.Client{Timeout: 60 * time.Second},
+		httpClient: &http.Client{Timeout: 60 * time.Second, Transport: mediaTransport{http.DefaultTransport}},
 	}
 	if ac, err := LoadCredentials(dataDir); err == nil && ac.JID != "" {
 		if j, err := jid.Parse(ac.JID); err == nil {
@@ -1377,7 +1377,7 @@ func (x *XMPP) SendText(chat, text, replyToID string, _ bool) error {
 	return nil
 }
 
-func (x *XMPP) SendFile(chat, path, caption, replyToID string) error {
+func (x *XMPP) SendFile(ctx context.Context, chat, path, caption, replyToID string, asFile bool) error {
 	sess := x.session()
 	if sess == nil {
 		return errors.New("not connected")
@@ -1386,7 +1386,7 @@ func (x *XMPP) SendFile(chat, path, caption, replyToID string) error {
 	upHost := x.uploadHost
 	x.mu.RUnlock()
 	if upHost.Domainpart() == "" {
-		dctx, dcancel := context.WithTimeout(context.Background(), 10*time.Second)
+		dctx, dcancel := context.WithTimeout(ctx, 10*time.Second)
 		x.discoverUploadService(dctx, sess)
 		dcancel()
 		x.mu.RLock()
@@ -1424,7 +1424,7 @@ func (x *XMPP) SendFile(chat, path, caption, replyToID string) error {
 		uploadMime = "application/octet-stream"
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 
 	slot, err := upload.GetSlot(ctx, upload.File{
@@ -1472,6 +1472,9 @@ func (x *XMPP) SendFile(chat, path, caption, replyToID string) error {
 			return fmt.Errorf("OMEMO encrypt: %w", err)
 		}
 	}
+	if err := commitTransfer(ctx); err != nil {
+		return err
+	}
 	if err := x.sendRawStanza(ctx, sess, to, id, shareURL, enc, extras); err != nil {
 		return err
 	}
@@ -1511,7 +1514,9 @@ func (x *XMPP) SendFile(chat, path, caption, replyToID string) error {
 
 	// If the user typed a caption alongside the file, send it as a follow-up text message.
 	if caption != "" {
-		_ = x.SendText(chat, caption, replyToID, false)
+		if err := x.SendText(chat, caption, replyToID, false); err != nil {
+			return captionError{err}
+		}
 	}
 	return nil
 }
@@ -1692,12 +1697,12 @@ func (x *XMPP) Forward(srcChat, id string, dsts []string) error {
 		return errors.New("message not found")
 	}
 	if m.Meta.Attachment != nil {
-		p, err := x.DownloadMedia(srcChat, id)
+		p, err := x.DownloadMedia(context.Background(), srcChat, id)
 		if err != nil {
 			return err
 		}
 		for _, d := range dsts {
-			if err := x.SendFile(d, p, m.Text, ""); err != nil {
+			if err := x.SendFile(context.Background(), d, p, m.Text, "", false); err != nil {
 				return err
 			}
 		}
@@ -1786,13 +1791,13 @@ func (x *XMPP) AutoDownload(chat, id string) {
 			delete(x.dlBusy, key)
 			x.dlMu.Unlock()
 		}()
-		if p, err := x.DownloadMedia(chat, id); err == nil && p != "" {
+		if p, err := x.DownloadMedia(context.Background(), chat, id); err == nil && p != "" {
 			x.ui.Changed(chat)
 		}
 	}()
 }
 
-func (x *XMPP) DownloadMedia(chat, id string) (string, error) {
+func (x *XMPP) DownloadMedia(ctx context.Context, chat, id string) (string, error) {
 	m, ok := x.store.Message(chat, id)
 	if !ok || m.Meta.Attachment == nil {
 		return "", errors.New("no attachment")
@@ -1823,7 +1828,7 @@ func (x *XMPP) DownloadMedia(chat, id string) (string, error) {
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, dlURL, nil)
 	if err != nil {

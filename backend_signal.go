@@ -55,8 +55,8 @@ func (b *SignalBackend) AccountLabel() string {
 func (b *SignalBackend) SendText(chat, text, replyToID string, withPreview bool) error {
 	return b.sig.SendText(b.raw(chat), text, replyToID, withPreview)
 }
-func (b *SignalBackend) SendFile(chat, path, caption, replyToID string) error {
-	return b.sig.SendFile(b.raw(chat), path, caption, replyToID)
+func (b *SignalBackend) SendFile(ctx context.Context, chat, path, caption, replyToID string, asFile bool) error {
+	return b.sig.SendFile(ctx, b.raw(chat), path, caption, replyToID, asFile)
 }
 func (b *SignalBackend) Edit(chat, id, newText string) error { return b.sig.Edit(b.raw(chat), id, newText) }
 func (b *SignalBackend) Revoke(chat, id string) error        { return b.sig.Revoke(b.raw(chat), id) }
@@ -71,8 +71,8 @@ func (b *SignalBackend) Forward(srcChat, id string, dsts []string) error {
 	return b.sig.Forward(b.raw(srcChat), id, rawDsts)
 }
 
-func (b *SignalBackend) DownloadMedia(chat, id string) (string, error) {
-	return b.sig.DownloadMedia(b.raw(chat), id)
+func (b *SignalBackend) DownloadMedia(ctx context.Context, chat, id string) (string, error) {
+	return b.sig.DownloadMedia(ctx, b.raw(chat), id)
 }
 func (b *SignalBackend) AutoDownload(chat, id string) { b.sig.AutoDownload(b.raw(chat), id) }
 func (b *SignalBackend) MediaInfo(chat, id string) (MediaInfo, bool) {

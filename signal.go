@@ -13,8 +13,6 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
-	"mime"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -1511,7 +1509,7 @@ func (s *Signal) AutoDownload(chat, id string) {
 		if !s.IsConnected() {
 			return
 		}
-		if p, err := s.DownloadMedia(chat, id); err == nil {
+		if p, err := s.DownloadMedia(context.Background(), chat, id); err == nil {
 			s.store.SetMedia(chat, id, p)
 			s.ui.Changed(chat)
 		} else {
@@ -1525,21 +1523,23 @@ func (s *Signal) AutoDownload(chat, id string) {
 // DownloadMedia fetches the full media of a stored message into the cache dir.
 // For view-once messages it downloads to a temporary file, marks consumed, and
 // sends a VIEWED receipt + ViewOnceOpen sync.
-func (s *Signal) DownloadMedia(chat, id string) (string, error) {
+func (s *Signal) DownloadMedia(ctx context.Context, chat, id string) (string, error) {
 	m, ok := s.store.Message(chat, id)
 	if !ok || m.Meta.Attachment == nil {
 		return "", fmt.Errorf("no media")
 	}
 	att := m.Meta.Attachment
 	if att.ViewOnce {
-		return s.downloadViewOnce(m)
+		return s.downloadViewOnce(ctx, m)
 	}
 	path := s.mediaPath(id, att.Mime, att.FileName)
 	if _, err := os.Stat(path); err == nil {
 		return path, nil
 	}
-	ctx, cancel := context.WithTimeout(s.stopCtx, 3*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
+	stop := context.AfterFunc(s.stopCtx, cancel)
+	defer stop()
 
 	var data []byte
 	var err error
@@ -1557,15 +1557,20 @@ func (s *Signal) DownloadMedia(chat, id string) (string, error) {
 	return path, os.WriteFile(path, data, 0o600)
 }
 
-func (s *Signal) downloadViewOnce(m Msg) (string, error) {
+func (s *Signal) downloadViewOnce(ctx context.Context, m Msg) (string, error) {
 	att := m.Meta.Attachment
 	if att == nil || att.Consumed || (att.CDNKey == "" && att.CDNID == 0) {
 		return "", fmt.Errorf("view-once media already viewed")
 	}
-	ctx, cancel := context.WithTimeout(s.stopCtx, 2*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
+	stop := context.AfterFunc(s.stopCtx, cancel)
+	defer stop()
 	data, err := signalmeow.DownloadAttachmentWithPointer(ctx, metaToPBAttachment(att), att.PlaintextHash, nil)
 	if err != nil {
+		return "", err
+	}
+	if err := commitTransfer(ctx); err != nil {
 		return "", err
 	}
 	f, err := os.CreateTemp("", "signum-viewonce-*"+extFor(att.Mime))
@@ -1829,7 +1834,7 @@ func (s *Signal) SendText(chat, rawText, quoteID string, withPreview bool) error
 	return nil
 }
 
-func (s *Signal) SendFile(chat, path, caption, quoteID string) error {
+func (s *Signal) SendFile(ctx context.Context, chat, path, caption, quoteID string, asFile bool) error {
 	cli := s.client()
 	if cli == nil {
 		return errors.New("not logged in")
@@ -1841,17 +1846,19 @@ func (s *Signal) SendFile(chat, path, caption, quoteID string) error {
 	if len(data) > 100<<20 {
 		return fmt.Errorf("file too large (max 100 MB)")
 	}
-	mt := mime.TypeByExtension(strings.ToLower(filepath.Ext(path)))
-	if mt == "" {
-		mt = http.DetectContentType(data)
-	}
+	mt := attachmentMIME(path, data)
 	base, _, _ := strings.Cut(mt, ";")
-	ctx, cancel := context.WithTimeout(s.stopCtx, 5*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
+	stop := context.AfterFunc(s.stopCtx, cancel)
+	defer stop()
 
 	attPtr, err := cli.UploadAttachment(ctx, data)
 	if err != nil {
 		return err
+	}
+	if asFile {
+		base = "application/octet-stream"
 	}
 	attPtr.ContentType = ptr.Ptr(base)
 	fname := filepath.Base(path)
@@ -1876,15 +1883,15 @@ func (s *Signal) SendFile(chat, path, caption, quoteID string) error {
 		local.ExpiresAt = time.Now().Unix() + int64(expire)
 	}
 
-	switch {
-	case base == "image/jpeg" || base == "image/png" || base == "image/webp" || base == "image/gif":
+	switch attachmentKind(ProtoSig, base) {
+	case "image":
 		if cfg, _, err := image.DecodeConfig(bytes.NewReader(data)); err == nil {
 			attPtr.Width = ptr.Ptr(uint32(cfg.Width))
 			attPtr.Height = ptr.Ptr(uint32(cfg.Height))
 		}
 		local.Kind = "image"
 		local.Media = copyToCache(s.mediaDir, data, filepath.Ext(path))
-	case strings.HasPrefix(base, "video/"):
+	case "video":
 		local.Kind = "video"
 		if frame, _, wd, ht := videoThumb(s.mediaDir, path); frame != "" {
 			attPtr.Width = ptr.Ptr(uint32(wd))
@@ -1894,7 +1901,7 @@ func (s *Signal) SendFile(chat, path, caption, quoteID string) error {
 		if plainCap == "" {
 			local.Text = "🎬 " + fname
 		}
-	case strings.HasPrefix(base, "audio/"):
+	case "audio":
 		local.Kind = "audio"
 		local.Text = "🎵 " + fname
 		local.Media = copyToCache(s.mediaDir, data, filepath.Ext(path))
@@ -1924,6 +1931,9 @@ func (s *Signal) SendFile(chat, path, caption, quoteID string) error {
 		BodyRanges: ranges,
 	}
 
+	if err := commitTransfer(ctx); err != nil {
+		return err
+	}
 	if err := s.sendContent(ctx, chat, signalmeow.WrapDataMessage(dm)); err != nil {
 		return err
 	}
@@ -2035,7 +2045,7 @@ func (s *Signal) Forward(srcChat, id string, dsts []string) error {
 	var mediaPath string
 	if src.Meta.Attachment != nil && !src.Meta.Attachment.ViewOnce {
 		var err error
-		mediaPath, err = s.DownloadMedia(srcChat, id)
+		mediaPath, err = s.DownloadMedia(context.Background(), srcChat, id)
 		if err != nil {
 			return fmt.Errorf("download media to forward: %w", err)
 		}
@@ -2052,7 +2062,7 @@ func (s *Signal) Forward(srcChat, id string, dsts []string) error {
 					cap = ""
 				}
 			}
-			err = s.SendFile(dst, mediaPath, cap, "")
+			err = s.SendFile(context.Background(), dst, mediaPath, cap, "", false)
 		} else {
 			err = s.SendText(dst, src.Text, "", false)
 		}

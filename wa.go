@@ -6,7 +6,6 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
-	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -98,6 +97,7 @@ func NewWA(dataDir, cacheDir string, ms *ScopedStore, ui UI) (*WA, error) {
 		dlSem:      make(chan struct{}, 6),
 	}
 	os.MkdirAll(w.mediaDir, 0o700)
+	w.cli.SetMediaHTTPClient(&http.Client{Transport: mediaTransport{http.DefaultTransport.(*http.Transport).Clone()}})
 	w.cli.AddEventHandler(w.handle)
 	return w, nil
 }
@@ -777,7 +777,7 @@ func (w *WA) AutoDownload(chat, id string) {
 		if !w.cli.IsConnected() {
 			return
 		}
-		if p, err := w.DownloadMedia(chat, id); err == nil {
+		if p, err := w.DownloadMedia(context.Background(), chat, id); err == nil {
 			w.store.SetMedia(chat, id, p)
 			w.ui.Changed(chat)
 		} else {
@@ -789,7 +789,7 @@ func (w *WA) AutoDownload(chat, id string) {
 }
 
 // DownloadMedia fetches the full media of a stored message into the cache dir.
-func (w *WA) DownloadMedia(chat, id string) (string, error) {
+func (w *WA) DownloadMedia(ctx context.Context, chat, id string) (string, error) {
 	raw := w.store.Raw(chat, id)
 	if raw == nil {
 		return "", fmt.Errorf("no media")
@@ -818,7 +818,7 @@ func (w *WA) DownloadMedia(chat, id string) (string, error) {
 	if _, err := os.Stat(path); err == nil {
 		return path, nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
 	data, err := w.cli.Download(ctx, dl)
 	if err != nil {
@@ -971,22 +971,19 @@ func (w *WA) SendText(chat, text, quoteID string, withPreview bool) error {
 // Use the same media type for upload encryption and the outgoing message.
 // WAV files travel as documents to preserve the original file and caption.
 func waUploadType(base string) whatsmeow.MediaType {
-	switch base {
-	case "image/jpeg", "image/png", "image/webp":
+	switch attachmentKind(ProtoWA, base) {
+	case "image":
 		return whatsmeow.MediaImage
-	case "audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave":
+	case "video":
+		return whatsmeow.MediaVideo
+	case "audio":
+		return whatsmeow.MediaAudio
+	default:
 		return whatsmeow.MediaDocument
 	}
-	if strings.HasPrefix(base, "video/") {
-		return whatsmeow.MediaVideo
-	}
-	if strings.HasPrefix(base, "audio/") {
-		return whatsmeow.MediaAudio
-	}
-	return whatsmeow.MediaDocument
 }
 
-func (w *WA) SendFile(chat, path, caption, quoteID string) error {
+func (w *WA) SendFile(ctx context.Context, chat, path, caption, quoteID string, asFile bool) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -994,16 +991,16 @@ func (w *WA) SendFile(chat, path, caption, quoteID string) error {
 	if len(data) > 100<<20 {
 		return fmt.Errorf("file too large (max 100 MB)")
 	}
-	mt := mime.TypeByExtension(strings.ToLower(filepath.Ext(path)))
-	if mt == "" {
-		mt = http.DetectContentType(data)
-	}
+	mt := attachmentMIME(path, data)
 	base, _, _ := strings.Cut(mt, ";")
 	ci := w.quoteContext(chat, quoteID)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 
 	kind := waUploadType(base)
+	if asFile {
+		kind = whatsmeow.MediaDocument
+	}
 	up, err := w.cli.Upload(ctx, data, kind)
 	if err != nil {
 		return err
@@ -1048,6 +1045,9 @@ func (w *WA) SendFile(chat, path, caption, quoteID string) error {
 		}}
 		local.Kind, local.Text = "audio", "🎵 "+filepath.Base(path)
 		// audio messages have no caption field: the caption follows as its own message
+		if err := commitTransfer(ctx); err != nil {
+			return err
+		}
 		if err := w.send(chat, msg, local); err != nil || caption == "" {
 			return err
 		}
@@ -1064,6 +1064,9 @@ func (w *WA) SendFile(chat, path, caption, quoteID string) error {
 			ContextInfo: ci,
 		}}
 		local.Kind, local.Text = "document", withPrefix("📄 "+name, caption)
+	}
+	if err := commitTransfer(ctx); err != nil {
+		return err
 	}
 	return w.send(chat, msg, local)
 }

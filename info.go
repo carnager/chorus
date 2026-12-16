@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -28,7 +29,7 @@ func thousands(n int) string {
 	return s
 }
 
-func (a *App) mediaFile(chat, id string) (string, error) {
+func (a *App) mediaFile(ctx context.Context, chat, id string) (string, error) {
 	if jid, ok := strings.CutPrefix(id, "avatar:"); ok {
 		p, err := a.avatars.Original(jid)
 		if err == nil && p == "" {
@@ -40,7 +41,7 @@ func (a *App) mediaFile(chat, id string) (string, error) {
 	if b == nil {
 		return "", fmt.Errorf("unknown protocol")
 	}
-	return b.DownloadMedia(chat, id)
+	return b.DownloadMedia(ctx, chat, id)
 }
 
 func (a *App) saveName(id, path string) string {

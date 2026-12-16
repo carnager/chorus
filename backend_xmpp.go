@@ -57,8 +57,8 @@ func (b *XMPPBackend) AccountLabel() string { return b.xmpp.ownJID() }
 func (b *XMPPBackend) SendText(chat, text, replyToID string, withPreview bool) error {
 	return b.xmpp.SendText(b.raw(chat), text, replyToID, withPreview)
 }
-func (b *XMPPBackend) SendFile(chat, path, caption, replyToID string) error {
-	return b.xmpp.SendFile(b.raw(chat), path, caption, replyToID)
+func (b *XMPPBackend) SendFile(ctx context.Context, chat, path, caption, replyToID string, asFile bool) error {
+	return b.xmpp.SendFile(ctx, b.raw(chat), path, caption, replyToID, asFile)
 }
 func (b *XMPPBackend) Edit(chat, id, newText string) error {
 	return b.xmpp.Edit(b.raw(chat), id, newText)
@@ -77,8 +77,8 @@ func (b *XMPPBackend) Forward(srcChat, id string, dsts []string) error {
 	return b.xmpp.Forward(b.raw(srcChat), id, rawDsts)
 }
 
-func (b *XMPPBackend) DownloadMedia(chat, id string) (string, error) {
-	return b.xmpp.DownloadMedia(b.raw(chat), id)
+func (b *XMPPBackend) DownloadMedia(ctx context.Context, chat, id string) (string, error) {
+	return b.xmpp.DownloadMedia(ctx, b.raw(chat), id)
 }
 func (b *XMPPBackend) AutoDownload(chat, id string) { b.xmpp.AutoDownload(b.raw(chat), id) }
 func (b *XMPPBackend) MediaInfo(chat, id string) (MediaInfo, bool) {

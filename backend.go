@@ -210,7 +210,7 @@ type Backend interface {
 	AccountLabel() string
 
 	SendText(chat, text, replyToID string, withPreview bool) error
-	SendFile(chat, path, caption, replyToID string) error
+	SendFile(ctx context.Context, chat, path, caption, replyToID string, asFile bool) error
 	Edit(chat, id, newText string) error
 	Revoke(chat, id string) error
 	React(chat, id, emoji string) error
@@ -218,7 +218,7 @@ type Backend interface {
 	Typing(chat string)
 	Forward(srcChat, id string, dsts []string) error
 
-	DownloadMedia(chat, id string) (string, error)
+	DownloadMedia(ctx context.Context, chat, id string) (string, error)
 	AutoDownload(chat, id string)
 	MediaInfo(chat, id string) (MediaInfo, bool)
 	FetchAvatarBytes(ctx context.Context, chatID string) ([]byte, bool, error)
