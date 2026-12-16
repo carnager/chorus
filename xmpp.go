@@ -391,9 +391,7 @@ func (x *XMPP) bootstrapSession(ctx context.Context, sess *xmpp.Session) {
 	ocancel()
 
 	// 7. Catch up missed messages from MAM (XEP-0313).
-	mctx, mcancel := context.WithTimeout(ctx, 45*time.Second)
-	x.syncMAM(mctx, sess)
-	mcancel()
+	x.syncMAM(ctx, sess)
 
 	if x.avatars != nil {
 		x.avatars.RetryFailed()
@@ -526,7 +524,10 @@ func (x *XMPP) fetchBundle(ctx context.Context, sess *xmpp.Session, target jid.J
 
 func (x *XMPP) syncMAM(ctx context.Context, sess *xmpp.Session) {
 	x.syncArchive(func(q history.Query) (history.Result, error) {
-		return history.Fetch(ctx, q, jid.JID{}, sess)
+		// Bound each request independently so a large archive can finish.
+		pageCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+		defer cancel()
+		return history.Fetch(pageCtx, q, jid.JID{}, sess)
 	})
 }
 
@@ -542,16 +543,18 @@ func (x *XMPP) syncArchive(fetch func(history.Query) (history.Result, error)) {
 	} else {
 		q.Start = time.Now().Add(-14 * 24 * time.Hour)
 	}
-	for page := 0; page < 10; page++ {
+	// Stop a server that repeats a cursor without limiting valid archives.
+	seen := map[string]bool{q.PageID: true}
+	for {
 		res, err := fetch(q)
-		if err != nil {
+		last := res.Set.Last
+		if err != nil || last == "" || seen[last] {
 			return
 		}
-		if res.Set.Last != "" {
-			x.store.SetMAMState(checkpoint, res.Set.Last, time.Now().Unix())
-			q.PageID = res.Set.Last
-		}
-		if res.Complete || res.Set.Last == "" {
+		seen[last] = true
+		x.store.SetMAMState(checkpoint, last, time.Now().Unix())
+		q.PageID = last
+		if res.Complete {
 			return
 		}
 	}

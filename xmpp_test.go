@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"io"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -89,4 +90,36 @@ func TestXMPPArchiveRecovery(t *testing.T) {
 	if len(queries) != 3 || queries[0].PageID != "" || queries[0].Start.IsZero() || queries[1].PageID != "first" || !queries[1].Start.Equal(queries[0].Start) || queries[2].PageID != "second" {
 		t.Fatalf("unexpected archive queries: %+v", queries)
 	}
+}
+
+func TestXMPPArchiveBeyondTenPages(t *testing.T) {
+	db, err := OpenMsgStore(filepath.Join(t.TempDir(), "messages.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	x := &XMPP{accountJID: jid.MustParse("me@example.org"), store: db.Scope(ProtoXMPP)}
+	pages := 0
+	x.syncArchive(func(q history.Query) (history.Result, error) {
+		pages++
+		if pages > 15 {
+			t.Fatal("continued past complete page")
+		}
+		var res history.Result
+		res.Set.Last = strconv.Itoa(pages)
+		res.Complete = pages == 15
+		return res, nil
+	})
+	if pages != 15 {
+		t.Fatalf("stopped after %d pages", pages)
+	}
+	x.syncArchive(func(q history.Query) (history.Result, error) {
+		pages++
+		if pages > 16 || q.PageID != "15" {
+			t.Fatalf("unexpected request %d after %q", pages, q.PageID)
+		}
+		var res history.Result
+		res.Set.Last = q.PageID
+		return res, nil
+	})
 }
