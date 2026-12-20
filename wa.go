@@ -91,7 +91,7 @@ func NewWA(dataDir, cacheDir string, ms *ScopedStore, ui UI) (*WA, error) {
 		presence:   map[string]Presence{},
 		typing:     map[string]typing{},
 		subscribed: map[string]bool{},
-		active:     true,
+		active:     false, // only "available" while the window is focused; otherwise the phone mutes its notifications
 		dlBusy:     map[string]bool{},
 		dlTried:    map[string]time.Time{},
 		dlSem:      make(chan struct{}, 6),

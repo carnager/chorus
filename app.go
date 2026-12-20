@@ -149,6 +149,11 @@ func NewApp(qapp *qt.QApplication, ms *MsgStore, av *Avatars, em *EmojiDB, pm *P
 
 	qapp.OnApplicationStateChanged(func(s qt.ApplicationState) {
 		a.active = s == qt.ApplicationActive
+		for _, b := range a.backends {
+			if wb, ok := b.(*WABackend); ok {
+				wb.wa.SetActive(a.active)
+			}
+		}
 		if a.readingLatest(a.current) {
 			if b := a.backendFor(a.current); b != nil {
 				b.MarkRead(a.current)
