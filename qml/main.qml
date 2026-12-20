@@ -447,6 +447,7 @@ ApplicationWindow {
     }
 
     SoundEffect { id: messageChime; source: root.messageSound }
+    onSoundRequestChanged: messageChime.play()
 
     // ---- call into Go ----
     function call(cmd, a, b, c) {
