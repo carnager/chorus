@@ -1515,7 +1515,9 @@ ApplicationWindow {
                             acceptedButtons: Qt.LeftButton | Qt.RightButton
                             onClicked: (mouse) => {
                                 if (mouse.button === Qt.RightButton) {
-                                    if (row.rowKind === "chat") chatMenu.openFor(row.jid, row.pinned, row.muted, row.archived, row.unread)
+                                    if (row.rowKind === "chat")
+                                        chatMenu.openFor(row.jid, row.pinned, row.muted, row.archived, row.unread,
+                                                         ma.mapToItem(root.contentItem, mouse.x, mouse.y))
                                     return
                                 }
                                 chatList.activate(row.index)
@@ -1942,7 +1944,9 @@ ApplicationWindow {
                             readonly property real maxW: page ? Math.max(200, msgList.pageWidth - 152) : msgList.maxBubble
                             readonly property real colX: msgList.inset + 72
 
-                            function menu() { msgMenu.openFor(msg) }
+                            function menu(position) {
+                                msgMenu.openFor(msg, position || quickActions.mapToItem(root.contentItem, 0, quickActions.height))
+                            }
 
                             // day separator
                             Item {
@@ -2068,7 +2072,7 @@ ApplicationWindow {
                                     }
                                     TapHandler {
                                         acceptedButtons: Qt.RightButton
-                                        onTapped: msg.menu()
+                                        onTapped: (eventPoint) => msg.menu(parent.mapToItem(root.contentItem, eventPoint.position))
                                     }
                                     TapHandler {
                                         acceptedButtons: Qt.LeftButton
@@ -2650,7 +2654,7 @@ ApplicationWindow {
                                     border.color: t.line
                                     Text { id: reactText; anchors.centerIn: parent; text: msg.reactions; color: t.text; font.pixelSize: 13 }
                                     HandCursor {}
-                                    TapHandler { onTapped: msg.menu() }
+                                    TapHandler { onTapped: (eventPoint) => msg.menu(parent.mapToItem(root.contentItem, eventPoint.position)) }
                                 }
                             }
                         }
@@ -4263,10 +4267,9 @@ ApplicationWindow {
     ThemedMenu {
         id: msgMenu
         property var m: null
-        function openFor(m) {
+        function openFor(m, position) {
             msgMenu.m = m
-            if (msgList.activeFocus) popup(msgList, quickActions.x, quickActions.y + quickActions.height)
-            else popup()
+            popup(root.contentItem, position)
         }
         readonly property bool hasMedia: m !== null && m.kind !== "" && !m.deleted
         readonly property bool own: m !== null && m.fromMe && !m.deleted
@@ -4391,10 +4394,11 @@ ApplicationWindow {
         property bool muted: false
         property bool archived: false
         property int unread: 0
-        function openFor(jid, pinned, muted, archived, unread) {
+        function openFor(jid, pinned, muted, archived, unread, position) {
             chatMenu.jid = jid; chatMenu.pinned = pinned; chatMenu.muted = muted
             chatMenu.archived = archived; chatMenu.unread = unread
-            popup()
+            if (position) popup(root.contentItem, position)
+            else popup()
         }
         MenuEntry {
             text: "Mark as read"; iconName: "checks"
