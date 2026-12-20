@@ -129,19 +129,21 @@ func TestMusicDiaryBadgeURL(t *testing.T) {
 			name: "recent custom limit",
 			mod: func(c *MusicDiaryConfig) {
 				c.Kind = "recent"
+				c.Accent = "4fd1b2"
 				c.Limit = 8
 			},
-			want: "https://scrobble.mooned.de/u/alice/badge/recent.png?limit=8",
+			want: "https://scrobble.mooned.de/u/alice/badge/recent.png?accent=4fd1b2&limit=8",
 		},
 		{
 			name: "top albums 30d",
 			mod: func(c *MusicDiaryConfig) {
 				c.Kind = "top"
 				c.TopType = "albums"
+				c.Accent = "#4FD1B2"
 				c.Period = "30d"
 				c.Limit = 10
 			},
-			want: "https://scrobble.mooned.de/u/alice/badge/top.png?limit=10&period=30d&type=albums",
+			want: "https://scrobble.mooned.de/u/alice/badge/top.png?accent=4fd1b2&limit=10&period=30d&type=albums",
 		},
 		{
 			name: "stats all time default omits period",
@@ -156,19 +158,21 @@ func TestMusicDiaryBadgeURL(t *testing.T) {
 			mod: func(c *MusicDiaryConfig) {
 				c.Kind = "stats"
 				c.Period = "year"
+				c.Accent = "#4FD1B2"
 			},
-			want: "https://scrobble.mooned.de/u/alice/badge/stats.png?period=year",
+			want: "https://scrobble.mooned.de/u/alice/badge/stats.png?accent=4fd1b2&period=year",
 		},
 		{
 			name: "pill top-artist 90d omits border and width",
 			mod: func(c *MusicDiaryConfig) {
 				c.Kind = "pill"
 				c.Mode = "top-artist"
+				c.Accent = "#4FD1B2"
 				c.Period = "90d"
 				c.Border = false
 				c.Width = 540
 			},
-			want: "https://scrobble.mooned.de/u/alice/badge/pill.png?mode=top-artist&period=90d",
+			want: "https://scrobble.mooned.de/u/alice/badge/pill.png?accent=4fd1b2&mode=top-artist&period=90d",
 		},
 		{
 			name: "collage omits theme and accent",
