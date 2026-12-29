@@ -44,6 +44,8 @@ type PluginSettingSpec struct {
 	Placeholder string `json:"placeholder,omitempty"`
 	Help        string `json:"help,omitempty"`
 	Secret      bool   `json:"secret,omitempty"`
+
+	keyFile string // built-ins only: kept in this key file instead of the database
 }
 
 // PluginRequest is delivered as JSON on stdin to external plugin commands.
@@ -145,10 +147,11 @@ func builtinPlugins() []*Plugin {
 			Manifest: PluginManifest{
 				Schema:      1,
 				Name:        "Image Generator",
-				Description: "Generate images using your ~/Skills styles with Gemini, OpenAI, or Codex",
+				Description: "Generate images using your ~/Skills styles with your ChatGPT or Google plan (Codex, Antigravity) or an API key",
 				Commands: []PluginCommandSpec{
 					{Name: "image", Usage: "/image [prompt]", Description: "Open the image generator dialog", Dialog: "image"},
 				},
+				Settings: imageSettings(),
 			},
 		},
 		{
@@ -201,16 +204,43 @@ func (pm *PluginManager) SettingValue(pluginID, key, def string) string {
 	return def
 }
 
-func (pm *PluginManager) SetSetting(pluginID, key, value string) {
+func (pm *PluginManager) SetSetting(pluginID, key, value string) error {
+	if f := pm.keyFile(pluginID, key); f != "" {
+		return writeImageKey(f, value)
+	}
 	if pm.store != nil {
 		pm.store.SetSetting("plugin."+pluginID+".setting."+key, value)
 	}
+	return nil
+}
+
+func (pm *PluginManager) keyFile(pluginID, key string) string {
+	pm.mu.RLock()
+	defer pm.mu.RUnlock()
+	for _, p := range pm.plugins {
+		if p.ID != pluginID || !p.Builtin {
+			continue
+		}
+		for _, s := range p.Manifest.Settings {
+			if s.Key == key {
+				return s.keyFile
+			}
+		}
+	}
+	return ""
+}
+
+func (pm *PluginManager) specValue(pluginID string, s PluginSettingSpec) string {
+	if s.keyFile != "" {
+		return readImageKey(s.keyFile)
+	}
+	return pm.SettingValue(pluginID, s.Key, s.Default)
 }
 
 func (pm *PluginManager) SettingsMap(p *Plugin) map[string]string {
 	out := make(map[string]string, len(p.Manifest.Settings))
 	for _, s := range p.Manifest.Settings {
-		out[s.Key] = pm.SettingValue(p.ID, s.Key, s.Default)
+		out[s.Key] = pm.specValue(p.ID, s)
 	}
 	return out
 }
@@ -394,7 +424,7 @@ func (pm *PluginManager) ListJSON() string {
 				Label:       firstNonEmpty(s.Label, s.Key),
 				Placeholder: firstNonEmpty(s.Placeholder, s.Default),
 				Help:        s.Help,
-				Value:       pm.SettingValue(p.ID, s.Key, s.Default),
+				Value:       pm.specValue(p.ID, s),
 				Secret:      s.Secret || s.Type == "secret",
 			})
 		}

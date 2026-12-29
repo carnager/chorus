@@ -596,8 +596,11 @@ func (a *App) command(cmd, x, y, z string) {
 		a.plugins.SetEnabled(x, y == "1")
 		a.refreshPluginsJSON()
 	case "pluginSetting":
-		a.plugins.SetSetting(x, y, z)
-		a.refreshPluginsJSON()
+		// no refresh: it rebuilds the cards and takes the focus away from the
+		// field the user just moved on to
+		if err := a.plugins.SetSetting(x, y, z); err != nil {
+			a.statusError("Could not save the setting: " + err.Error())
+		}
 	case "openPluginsDir":
 		qt.QDesktopServices_OpenUrl(qt.QUrl_FromLocalFile(a.plugins.Dir()))
 	case "slashComplete":
@@ -665,13 +668,17 @@ func (a *App) command(cmd, x, y, z string) {
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		a.genCancel = cancel
+		settings := map[string]string{
+			"openai_model": a.plugins.SettingValue("imagegen", "openai_model", ""),
+			"gemini_model": a.plugins.SettingValue("imagegen", "gemini_model", ""),
+		}
 		go func() {
 			status := func(s string) {
 				if ctx.Err() == nil {
 					mainthread.Start(func() { a.set("genStatus", s) })
 				}
 			}
-			p, err := generateImage(ctx, x, y, strings.TrimSpace(z), filepath.Join(a.cacheDir, "generated"), status)
+			p, err := generateImage(ctx, settings, x, y, strings.TrimSpace(z), filepath.Join(a.cacheDir, "generated"), status)
 			if ctx.Err() != nil {
 				return
 			}

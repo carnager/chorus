@@ -113,6 +113,92 @@ func imagePrompt(s ImageSkill, prompt string) string {
 	return s.text + refs + "\n\n---\n\nRequest:\n" + prompt
 }
 
+const (
+	defaultOpenAIImageModel = "gpt-image-2"
+	defaultGoogleImageModel = "gemini-3.1-flash-image"
+)
+
+var (
+	openAIKeyEnvs = []string{"OPENAI_API_KEY"}
+	googleKeyEnvs = []string{"GEMINI_API_KEY", "GOOGLE_API_KEY"}
+)
+
+// imageSettings are the fields on the Image Generator card in Settings →
+// Plugins. The keys go to the key files below, not to the message database.
+func imageSettings() []PluginSettingSpec {
+	const where = "Billed per image by the provider. Stored in ~/.config/chorus/"
+	return []PluginSettingSpec{
+		{Key: "openai_key", Label: "OpenAI API key", Placeholder: "sk-…", Secret: true, keyFile: "openai.key",
+			Help: envHelp(where+"openai.key.", openAIKeyEnvs...)},
+		{Key: "openai_model", Label: "OpenAI model", Default: defaultOpenAIImageModel,
+			Help: envHelp("", "CHORUS_OPENAI_IMAGE_MODEL")},
+		{Key: "gemini_key", Label: "Gemini API key", Placeholder: "AIza…", Secret: true, keyFile: "gemini.key",
+			Help: envHelp(where+"gemini.key.", googleKeyEnvs...)},
+		{Key: "gemini_model", Label: "Gemini model", Default: defaultGoogleImageModel,
+			Help: envHelp("", "CHORUS_GOOGLE_IMAGE_MODEL")},
+	}
+}
+
+// envHelp replaces help with a note when a variable overrides the field.
+func envHelp(help string, envs ...string) string {
+	for _, e := range envs {
+		if strings.TrimSpace(os.Getenv(e)) != "" {
+			return e + " is set in the environment and is used instead."
+		}
+	}
+	return help
+}
+
+func imageKeyPath(file string) (string, error) {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "chorus", file), nil
+}
+
+func readImageKey(file string) string {
+	p, err := imageKeyPath(file)
+	if err != nil {
+		return ""
+	}
+	b, _ := os.ReadFile(p)
+	return strings.TrimSpace(string(b))
+}
+
+// writeImageKey stores a key readable by the user only; an empty key removes
+// the file.
+func writeImageKey(file, key string) error {
+	key = strings.TrimSpace(key)
+	if key == readImageKey(file) {
+		return nil
+	}
+	p, err := imageKeyPath(file)
+	if err != nil {
+		return err
+	}
+	if key == "" {
+		return os.Remove(p)
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return err
+	}
+	// a new file, so that an existing one's looser mode doesn't stick
+	tmp, err := os.CreateTemp(filepath.Dir(p), "."+file+"-*") // 0600
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.WriteString(key + "\n")
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), p)
+}
+
 // imageKey reads a key from the environment, else from ~/.config/chorus/<file>,
 // since a desktop launch usually doesn't see the shell's variables.
 func imageKey(file string, envs ...string) string {
@@ -121,12 +207,7 @@ func imageKey(file string, envs ...string) string {
 			return v
 		}
 	}
-	if dir, err := os.UserConfigDir(); err == nil {
-		if b, err := os.ReadFile(filepath.Join(dir, "chorus", file)); err == nil {
-			return strings.TrimSpace(string(b))
-		}
-	}
-	return ""
+	return readImageKey(file)
 }
 
 func envOr(name, def string) string {
@@ -166,10 +247,10 @@ func imageMime(name string) string {
 	return "image/jpeg"
 }
 
-func generateGoogle(ctx context.Context, prompt string, dir string, images []string) ([]byte, error) {
-	key := imageKey("gemini.key", "GEMINI_API_KEY", "GOOGLE_API_KEY")
+func generateGoogle(ctx context.Context, model, prompt string, dir string, images []string) ([]byte, error) {
+	key := imageKey("gemini.key", googleKeyEnvs...)
 	if key == "" {
-		return nil, errors.New("no Google key: set GEMINI_API_KEY or put it in ~/.config/chorus/gemini.key")
+		return nil, errors.New("no Gemini API key: add one in Settings → Plugins → Image Generator")
 	}
 	parts := []map[string]any{{"text": prompt}}
 	for _, n := range images {
@@ -184,7 +265,7 @@ func generateGoogle(ctx context.Context, prompt string, dir string, images []str
 		"contents":         []any{map[string]any{"parts": parts}},
 		"generationConfig": map[string]any{"responseModalities": []string{"TEXT", "IMAGE"}},
 	})
-	model := envOr("CHORUS_GOOGLE_IMAGE_MODEL", "gemini-3.1-flash-image")
+	model = envOr("CHORUS_GOOGLE_IMAGE_MODEL", firstNonEmpty(model, defaultGoogleImageModel))
 	req, _ := http.NewRequestWithContext(ctx, "POST", "https://generativelanguage.googleapis.com/v1beta/models/"+model+":generateContent", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("x-goog-api-key", key)
@@ -226,12 +307,12 @@ func generateGoogle(ctx context.Context, prompt string, dir string, images []str
 	return nil, errors.New("no image returned")
 }
 
-func generateOpenAI(ctx context.Context, prompt string, dir string, images []string) ([]byte, error) {
-	key := imageKey("openai.key", "OPENAI_API_KEY")
+func generateOpenAI(ctx context.Context, model, prompt string, dir string, images []string) ([]byte, error) {
+	key := imageKey("openai.key", openAIKeyEnvs...)
 	if key == "" {
-		return nil, errors.New("no OpenAI key: set OPENAI_API_KEY or put it in ~/.config/chorus/openai.key")
+		return nil, errors.New("no OpenAI API key: add one in Settings → Plugins → Image Generator")
 	}
-	model := envOr("CHORUS_OPENAI_IMAGE_MODEL", "gpt-image-2")
+	model = envOr("CHORUS_OPENAI_IMAGE_MODEL", firstNonEmpty(model, defaultOpenAIImageModel))
 	var req *http.Request
 	if len(images) == 0 {
 		body, _ := json.Marshal(map[string]any{"model": model, "prompt": prompt, "n": 1})
@@ -276,8 +357,9 @@ func generateOpenAI(ctx context.Context, prompt string, dir string, images []str
 	return nil, errors.New("no image returned")
 }
 
-// generateImage runs one request and saves the picture under outDir.
-func generateImage(ctx context.Context, skillID, provider, prompt, outDir string, status func(string)) (string, error) {
+// generateImage runs one request and saves the picture under outDir. settings
+// are the Image Generator plugin's.
+func generateImage(ctx context.Context, settings map[string]string, skillID, provider, prompt, outDir string, status func(string)) (string, error) {
 	if strings.ContainsAny(skillID, `/\`) || skillID == "" || skillID == "." || skillID == ".." {
 		return "", errors.New("no such skill")
 	}
@@ -290,9 +372,9 @@ func generateImage(ctx context.Context, skillID, provider, prompt, outDir string
 	var data []byte
 	switch provider {
 	case "google":
-		data, err = generateGoogle(ctx, full, dir, s.Images)
+		data, err = generateGoogle(ctx, settings["gemini_model"], full, dir, s.Images)
 	case "openai":
-		data, err = generateOpenAI(ctx, full, dir, s.Images)
+		data, err = generateOpenAI(ctx, settings["openai_model"], full, dir, s.Images)
 	case "codex":
 		data, err = generateCodex(ctx, full, dir, s.Images, status)
 	case "antigravity":
@@ -344,10 +426,10 @@ func imageProviders() []imageProvider {
 	if findTool("agy") != "" {
 		out = append(out, imageProvider{"antigravity", "Gemini (Antigravity)"})
 	}
-	if imageKey("openai.key", "OPENAI_API_KEY") != "" {
+	if imageKey("openai.key", openAIKeyEnvs...) != "" {
 		out = append(out, imageProvider{"openai", "OpenAI API"})
 	}
-	if imageKey("gemini.key", "GEMINI_API_KEY", "GOOGLE_API_KEY") != "" {
+	if imageKey("gemini.key", googleKeyEnvs...) != "" {
 		out = append(out, imageProvider{"google", "Gemini API"})
 	}
 	return out

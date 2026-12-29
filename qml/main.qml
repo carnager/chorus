@@ -4552,6 +4552,7 @@ ApplicationWindow {
         property string skill: ""
         property var providers: []
         property string provider: ""
+        readonly property bool hasApi: providers.some(function (p) { return p.id === "openai" || p.id === "google" })
         function openWith(prompt) {
             imagePrompt.text = prompt
             root.call("imageSkills")
@@ -4588,7 +4589,7 @@ ApplicationWindow {
         padding: 0
         background: Rectangle { radius: 16; color: t.raised; border.width: 1; border.color: t.line }
         Overlay.modal: Rectangle { color: Qt.rgba(0, 0, 0, 0.5) }
-        onClosed: if (!editor.opened) composer.forceActiveFocus()
+        onClosed: if (!editor.opened && !root.settingsOpen) composer.forceActiveFocus()
 
         contentItem: ColumnLayout {
             spacing: 0
@@ -4650,13 +4651,17 @@ ApplicationWindow {
                         onClicked: imageDialog.provider = modelData.id
                     }
                 }
+                Chip {
+                    text: imageDialog.hasApi ? "API settings…" : "Use an API key…"
+                    onClicked: { imageDialog.close(); root.openSettings("plugins") }
+                }
             }
             Text {
                 visible: imageDialog.skills.length > 0 && imageDialog.providers.length === 0
                 Layout.fillWidth: true
                 Layout.leftMargin: 20
                 Layout.rightMargin: 20
-                text: "Nothing to generate with: install the Codex or Antigravity CLI (uses your ChatGPT or Google plan), or set OPENAI_API_KEY / GEMINI_API_KEY."
+                text: "Nothing to generate with: install the Codex or Antigravity CLI (uses your ChatGPT or Google plan), or add an OpenAI or Gemini API key."
                 wrapMode: Text.WordWrap
                 color: t.text2
                 font.pixelSize: 13

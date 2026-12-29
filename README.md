@@ -12,6 +12,7 @@ A unified native Linux desktop messenger combining **WhatsApp**, **Signal**, and
   - Independent account pairing & sign-out in **Menu → Accounts…**
 - **Extensible `/` slash-command plugins**:
   - Built-in plugins: `/np` (Melody now playing), `/image` (AI image generator), `/music` (MusicDiary badges) — each toggleable in **Menu → Plugins…**
+  - `/image` works with your ChatGPT or Google plan (Codex / Antigravity CLI) or directly with the OpenAI and Gemini APIs; add API keys and pick models under **Menu → Plugins… → Image Generator**
   - Drop custom plugins (scripts or binaries in any language) into `~/.local/share/chorus/plugins/<id>/` with a `plugin.json` manifest (modeled after `melody-plugins`). See [docs/plugins.md](docs/plugins.md).
 - **Rich messaging UI**: Page & bubble layouts, inline media viewer & image editor (crop, draw, arrow, text, blur), emoji picker & `:shortcode:` completion, link previews, desktop notifications with inline reply, system tray, and XDG portal file dialogs.
 
