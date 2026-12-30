@@ -1879,8 +1879,12 @@ ApplicationWindow {
 
                         delegate: Column {
                             id: msg
-                            readonly property real rowTop: y + row.y - msgList.contentY
-                            readonly property real rowHeight: row.height
+                            // the page band starts above its row, over the run gap
+                            readonly property real bandGap: page ? (first ? 6 : 5) : 0
+                            readonly property real rowTop: y + row.y - bandGap - msgList.contentY
+                            readonly property real rowHeight: (page ? row.height : bubble.height) + bandGap
+                            readonly property real contentLeft: reactionPill.visible ? Math.min(bubble.x, reactionPill.x) : bubble.x
+                            readonly property real contentRight: Math.max(bubble.x + bubble.width, reactionPill.visible ? reactionPill.x + reactionPill.width : 0)
                             readonly property bool keyFocus: msgList.activeFocus && ListView.isCurrentItem
                             Accessible.role: Accessible.ListItem
                             Accessible.name: who + ", " + messageDay + " " + time + ", " + (deleted ? "Deleted" : plain || kind)
@@ -2004,7 +2008,7 @@ ApplicationWindow {
                                 Rectangle {
                                     visible: msg.page
                                     anchors.fill: parent
-                                    anchors.topMargin: msg.first ? -6 : -5
+                                    anchors.topMargin: -msg.bandGap
                                     color: root.flashId === msg.msgId || root.findId === msg.msgId ? t.accentSoft : msg.fromMe ? t.ownTint : "transparent"
                                     Rectangle { anchors.fill: parent; color: t.text; opacity: bubbleHover.hovered ? 0.035 : 0 }
                                 }
@@ -2681,9 +2685,15 @@ ApplicationWindow {
                             !msgMenu.visible && !emojiPicker.visible && !forwardPicker.opened && !drop.containsDrag &&
                             messageTop < parent.height && messageTop + target.rowHeight > 0
                         width: actionRow.width + 6; height: 34; radius: 12
-                        x: target && target.fromMe && !root.pageLayout ? 14 : parent.width - width - msgList.inset - 12
-                        y: messageTop >= height ? Math.min(parent.height - height, messageTop - height + 3) :
-                            Math.max(0, Math.min(parent.height - height, messageTop + (target ? target.rowHeight : 0) - 3))
+                        readonly property real messageHeight: target ? target.rowHeight : 0
+                        readonly property bool atLeft: !!target && target.fromMe && !root.pageLayout
+                        // in line with the message when there is room beside it, else just outside it
+                        readonly property bool beside: !!target && (atLeft ? x + width + 8 <= target.contentLeft : target.contentRight + 8 <= x)
+                        // page layout: end at the reading column, clear of the receipts
+                        x: atLeft ? 14 : parent.width - width - msgList.inset - (root.pageLayout ? 72 : 12)
+                        y: Math.round(Math.max(0, Math.min(parent.height - height,
+                            beside ? messageTop + Math.min(10, (messageHeight - height) / 2) :
+                            messageTop >= height ? messageTop - height + 3 : messageTop + messageHeight - 3)))
                         color: t.raised; border.color: t.line
                         Row {
                             id: actionRow
